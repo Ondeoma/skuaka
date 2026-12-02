@@ -103,7 +103,7 @@ object Main extends IOApp.Simple {
         _ <- importer.loop.background
         _ <- purgeLoop(users, events).background
         _ <- notifier.reminderLoop.background
-        web <- Resource.eval(cfg.staticDir.traverse(spa))
+        web <- Resource.eval(cfg.staticDir.traverse(spa(_, sess.appNames)))
         all = ApiRoutes(
           oidc,
           users,
@@ -207,14 +207,15 @@ object Main extends IOApp.Simple {
   }
 
   /** ビルド済みの画面の配信（画面の CSP を付ける）. 存在しないパスは index.html（SPA）. */
-  private def spa(dir: String): IO[HttpRoutes[IO]] =
+  private def spa(dir: String, names: Request[IO] => IO[Map[String, String]]): IO[HttpRoutes[IO]] =
     Spa.indexHtml(dir).map { indexHtml =>
       val csp = spaCsp(indexHtml)
       Spa.routes(
         dir,
         Spa.firstSegment("api", "auth", "ics", "mcp", "oauth", "healthz"),
         notFound = Errors.respond(ErrorCode.PageNotFound),
-        finish = (_, r) => r.putHeaders("Content-Security-Policy" -> csp)
+        finish = (_, r) => r.putHeaders("Content-Security-Policy" -> csp),
+        appNames = names
       )
     }
 }
