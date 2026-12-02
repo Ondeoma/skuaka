@@ -714,7 +714,8 @@ class FlowSpec extends munit.CatsEffectSuite {
   }
 
   test("チームへの公開: 探して加える. 予定あり・なしのみは内容を伏せ、探しても出ない. 公開をやめると見えなくなる") {
-    val dec = "/api/events?from=2026-12-01&to=2026-12-02&tz=Asia/Tokyo"
+    // 空き時間の検索は過去の時間を除くので、ずっと先の日（2099-12-01 は火曜日）で確かめる
+    val dec = "/api/events?from=2099-12-01&to=2099-12-02&tz=Asia/Tokyo"
     for {
       a <- login("石井 五郎", "ishii@team.example.com")
       b <- login("森 六子", "mori@team.example.com")
@@ -730,8 +731,8 @@ class FlowSpec extends munit.CatsEffectSuite {
           "評価の話",
           "会議室B",
           false,
-          "2026-12-01T01:00:00Z",
-          "2026-12-01T02:00:00Z",
+          "2099-12-01T01:00:00Z",
+          "2099-12-01T02:00:00Z",
           "Asia/Tokyo",
           None,
           Some(Recurrence(Recurrence.Weekly)),
@@ -750,7 +751,7 @@ class FlowSpec extends munit.CatsEffectSuite {
       os <- call(b, Method.GET, dec).flatMap(json[List[OccurrenceDto]])
       _ = assertEquals(
         os.map(o => (o.title, o.location, o.busy, o.canEdit, o.start)),
-        List((TeamAccess.BusyTitle, "", true, false, "2026-12-01T01:00:00Z"))
+        List((TeamAccess.BusyTitle, "", true, false, "2099-12-01T01:00:00Z"))
       )
       ev <- call(b, Method.GET, s"/api/events/${os.head.eventId}").flatMap(json[EventDto])
       _ = assertEquals(
@@ -773,8 +774,8 @@ class FlowSpec extends munit.CatsEffectSuite {
           tk.token,
           "find_free_time",
           Json.obj(
-            "from" -> "2026-12-01".asJson,
-            "to" -> "2026-12-01".asJson,
+            "from" -> "2099-12-01".asJson,
+            "to" -> "2099-12-01".asJson,
             "durationMinutes" -> 60.asJson,
             "dayStart" -> "09:00".asJson,
             "dayEnd" -> "12:00".asJson,
