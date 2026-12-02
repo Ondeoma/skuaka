@@ -93,6 +93,7 @@ def loadingClass = Store.loading.mapC(l => if (l) "progress on" else "progress")
         <div class="who"><b>{{ userName }}</b><span class="muted small">{{ userEmail }}</span></div>
         <RouterLink to="/settings">設定</RouterLink>
         <a href="#" @click.prevent="Keys.help := true">キーボードの操作</a>
+        <AccountSwitcher />
         <a href="#" @click.prevent="logout()">ログアウト</a>
       </div>
     </div>
