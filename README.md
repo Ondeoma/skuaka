@@ -31,10 +31,14 @@ skuaka は、チームで予定を管理・共有するためのカレンダー�
 - **通知先**: カレンダーの設定で、予定のリマインダー・追加・変更・削除を送る先を足せる（所有者と変更の権限がある人）。
   stui のチャンネル（自分の連携で、参加しているチャンネルを選ぶ）・stui の受信 Webhook の URL・Webhook（任意の URL に署名付きの JSON）。
   送れなければ間を空けて送り直し、最後の送信の結果と最近の記録を見られる。「テストを送る」で確かめられる
+- **会議室・備品の予約**: 管理者（`ADMIN_GROUPS` のグループの人）が会議室・備品を登録し、予定の編集の画面で押さえる（1つの予定に20個まで）。
+  時間が重なる予約は断る（繰り返しの予定は回ごとに比べる）。編集の画面では、押さえたものがその時間にほかの予約と重なると知らせる。
+  サイドバーの「会議室・備品の予約」では、1日分の空きを表で見て、空いているところを押すとその会議室・備品を押さえた予定を作れる
+  （見られない予定は「予約あり」と予約した人だけを出す）。使わなくなったものは「予約を受け付ける」を外すと、新しく押さえられなくなる
 - **検索**（タイトル・場所・説明）、キーボードの操作（`t` 今日・`j`/`k` 前後・`d`/`w`/`m`/`a` 表示・`c` 作成・`/` 検索・`?` 一覧）
 - **API トークン**: 設定の画面で作成・失効（読み書き / 参照のみ、有効期限）。`Authorization: Bearer skuaka_…` で画面と同じ REST API を呼べる
   （一覧は `GET /api/endpoints`）
-- **MCP**: `POST /mcp`（Streamable HTTP）。MCP に対応した AI アシスタントから予定の一覧・検索・作成・変更・削除、招待への返事、空き時間の検索ができる
+- **MCP**: `POST /mcp`（Streamable HTTP）。MCP に対応した AI アシスタントから予定の一覧・検索・作成・変更・削除、招待への返事、空き時間の検索、会議室・備品の空きの確認（`list_resources`）と予約ができる
 - **同時の編集**: 楽観ロック（ほかの人が先に変えたら 409）。ほかの人の変更は1分ごと・画面に戻ったときに読み直す
 
 技術: Scala 3.9 LTS、Cats Effect 3、http4s 1.0（マイルストーン版）、doobie、Flyway、PostgreSQL 17、
@@ -101,6 +105,7 @@ Docker: `scripts/dist.sh` のあと `docker build -f deploy/docker/app.Dockerfil
 | `OIDC_ISSUER` / `OIDC_CLIENT_ID` / `OIDC_CLIENT_SECRET` | OIDC。IdP には Redirect URI `${PUBLIC_URL}/auth/callback`、ログアウト後の戻り先 `${PUBLIC_URL}/` を登録する |
 | `OIDC_SCOPES` | 要求するスコープ（既定 `openid profile email`） |
 | `OIDC_GROUPS_CLAIM` / `OIDC_ALLOWED_GROUPS` | 所属グループのクレーム名（既定 `groups`）と、ログインを許すグループ（カンマ区切り。未設定ならだれでも） |
+| `ADMIN_GROUPS` | 管理者のグループ（カンマ区切り。`OIDC_GROUPS_CLAIM` のクレームで判定し、ログインのたびに決め直す）。管理者は会議室・備品を登録・変更できる。未設定なら管理者はいない |
 | `SESSION_DAYS` | ログインの有効日数（既定 14） |
 | `HTTP_PORT` | 待ち受けるポート（既定 8080） |
 | `RATE_LIMIT_AUTH` / `RATE_LIMIT_PUBLIC` | IP ごとの1分あたりの回数の上限。ログインと OAuth の認可の画面（`/auth/…`・`/oauth/authorize`、既定 20）と、OAuth のトークンの発行・失効（`/oauth/token`・`/oauth/revoke`）・公開リンク（`/api/public/…`・`/ics/…`）（既定 120）。0 で制限しない。超えたら 429 |

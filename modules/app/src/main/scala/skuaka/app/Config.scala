@@ -71,7 +71,9 @@ object Config {
         devLogin = devLogin,
         rateLimit =
           rate,
-        oauthClients = clients
+        oauthClients = clients,
+        // 管理者（会議室・備品を登録する人）: IdP のグループ（OIDC_GROUPS_CLAIM）のどれかに入っている人
+        adminGroups = list("ADMIN_GROUPS").toSet
       ),
       staticDir = opt("STATIC_DIR"),
       skaka = skaka,

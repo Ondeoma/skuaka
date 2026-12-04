@@ -3,6 +3,7 @@ import skuaka.web.*
 import skuaka.shared.*
 
 import java.util.UUID
+import scala.scalajs.concurrent.JSExecutionContext.Implicits.queue
 
 // 予定の作成・編集（日時・終日・繰り返し・カレンダー・色・場所・説明・ゲスト・通知）
 case class Props(draft: Draft)
@@ -11,6 +12,8 @@ case class State(title: RV[String], allDay: RV[Boolean], startDate: RV[String], 
                  calendarId: RV[String], color: RV[String], location: RV[String], description: RV[String], repeat: RV[String],
                  cFreq: RV[String], cInterval: RV[Int], cDays: RV[Set[String]], cEnd: RV[String], cUntil: RV[String], cCount: RV[Int],
                  attendees: RV[List[UserBrief]], reminders: RV[List[Int]], meeting: RV[Boolean] = RV(false),
+                 // 押さえる会議室・備品と、その時間にほかの予定が予約しているもの
+                 resources: RV[List[ResourceDto]] = RV(Nil), taken: RV[Set[UUID]] = RV(Set.empty),
                  // カスタムの毎月・毎年: 日の決め方（same: 開始日と同じ日 / monthday: 日にち / weekday: 曜日）・日にち（-1 は末日）・第何週（0 は毎週）・月・何番目（0 はすべて）
                  cMode: RV[String] = RV("same"), cMonthDays: RV[Set[Int]] = RV(Set.empty), cOrdinals: RV[Set[Int]] = RV(Set.empty),
                  cMonths: RV[Set[Int]] = RV(Set.empty), cSetPos: RV[Int] = RV(0))
@@ -42,7 +45,7 @@ def initState(props: Props) = {
     RV(r.map(_.freq).getOrElse(Recurrence.Weekly)), RV(r.map(_.interval).getOrElse(1)), RV(r.map(_.byDay.map(_.takeRight(2)).toSet).filter(_.nonEmpty).getOrElse(Set(code(d.startDate)))),
     RV(if (r.exists(_.until.isDefined)) "until" else if (r.exists(_.count.isDefined)) "count" else "never"),
     RV(r.flatMap(_.until).getOrElse(Cal.addMonths(d.startDate, 3))), RV(r.flatMap(_.count).getOrElse(10)),
-    RV(d.attendees), RV(d.reminders),
+    RV(d.attendees), RV(d.reminders), resources = RV(d.resources),
     cMode = RV(r.fold("same")(x => if (x.byMonthDay.nonEmpty) "monthday" else if (x.byDay.nonEmpty && x.freq != Recurrence.Weekly) "weekday" else "same")),
     cMonthDays = RV(r.map(_.byMonthDay.toSet).filter(_.nonEmpty).getOrElse(Set(Cal.day(d.startDate)))),
     cOrdinals = RV(r.map(_.byDay.flatMap(Recurrence.parseDay).map(_._1.getOrElse(0)).toSet).filter(_.nonEmpty).getOrElse(Set(Cal.nthInMonth(d.startDate)._1))),
@@ -51,6 +54,9 @@ def initState(props: Props) = {
 }
 
 def mounted(s: State, props: Props): Unit = {
+  // 日時が変わったら、会議室・備品の空きを調べ直す
+  checkTaken(s, props)
+  watch(computed((s.allDay.v, s.startDate.v, s.startTime.v, s.endDate.v, s.endTime.v)))((_, _) => checkTaken(s, props))
   // 開始を動かしたら、終わりも同じだけ動かす（長さを保つ）
   watch(s.startDate)((o, n) => if (o.nonEmpty && n.nonEmpty) s.endDate := Cal.addDays(s.endDate.v, Cal.diffDays(o, n)))
   watch(s.startTime)((o, n) => if (o.nonEmpty && n.nonEmpty) {
@@ -157,13 +163,50 @@ def canAttach(s: State) = computed(Store.skaka.v.exists(_.connected) && Store.me
 def needConnect(s: State) = computed(Store.skaka.v.exists(!_.connected) && Store.meetingUrl(s.location.v).isEmpty)
 def connectUrl: String = Api.linkConnectUrl("skaka", "/settings")
 
+// ---------------------------------------------------------------- 会議室・備品
+
+/** 入力中の日時（終日なら0時から、最後の日の翌日の0時まで）. 読めなければ None. */
+def span(s: State): Option[(String, String)] =
+  if (s.startDate.v.isEmpty || s.endDate.v.isEmpty) None
+  else if (s.allDay.v) Some((Cal.instant(s.startDate.v, 0), Cal.instant(Cal.addDays(s.endDate.v, 1), 0)))
+  else Some((Cal.instant(s.startDate.v, Cal.parseHm(s.startTime.v)), Cal.instant(s.endDate.v, Cal.parseHm(s.endTime.v))))
+    .filter((a, b) => b > a)
+
+private var takenSeq = 0
+
+/** 空きを調べる（繰り返しの予定は、開いている回だけ. ほかの回は保存のときに確かめる）. */
+def checkTaken(s: State, props: Props): Unit = if (Store.resources.v.nonEmpty) span(s).foreach { (a, b) =>
+  takenSeq += 1
+  val seq = takenSeq
+  Api.availability(a, b, props.draft.id).foreach(ids => if (seq == takenSeq) s.taken := ids.toSet)
+}
+
+def hasResources(s: State) = computed(Store.resources.v.nonEmpty || s.resources.v.nonEmpty)
+/** 追加の候補（まだ選んでいないもの. 会議室が先）. 空いていなければ「予約あり」と付ける. */
+def candidates(s: State) = computed {
+  val chosen = s.resources.v.map(_.id).toSet
+  Store.resources.v.filterNot(r => chosen(r.id)).map(r => (r.id.toString, ResourceKind.label(r.kind) + "：" + r.label + (if (s.taken.v(r.id)) "（予約あり）" else "")))
+}
+def addResource(s: State, id: String): Unit =
+  Store.resources.v.find(_.id.toString == id).foreach(r => s.resources := s.resources.v :+ r)
+/** 選んだら加えて、選ぶ欄は「追加」に戻す. */
+def pick(s: State, e: org.scalajs.dom.Event): Unit = {
+  val el = e.target.asInstanceOf[org.scalajs.dom.html.Select]
+  addResource(s, el.value)
+  el.value = ""
+}
+def removeResource(s: State, r: ResourceDto): Unit = s.resources := s.resources.v.filterNot(_.id == r.id)
+def takenText(s: State, r: ResourceDto) = s.taken.mapC(t => if (t(r.id)) "この時間はほかの予約があります" else "")
+def dotStyle(r: ResourceDto): String = s"background: ${r.color}"
+
 def heading(props: Props): String = if (props.draft.id.isEmpty) "予定を作成" else "予定を編集"
 
 def draft(s: State, props: Props): Draft = props.draft.copy(
   title = s.title.v.trim, allDay = s.allDay.v, startDate = s.startDate.v, startTime = s.startTime.v, endDate = s.endDate.v,
   endTime = s.endTime.v, calendarId = UUID.fromString(s.calendarId.v), color = Option(s.color.v).filter(_.nonEmpty),
   location = s.location.v.trim, description = s.description.v, recurrence = recurrence(s), attendees = s.attendees.v,
-  reminders = Reminders.normalize(s.reminders.v), withMeeting = s.meeting.v && Store.meetingUrl(s.location.v).isEmpty)
+  reminders = Reminders.normalize(s.reminders.v), withMeeting = s.meeting.v && Store.meetingUrl(s.location.v).isEmpty,
+  resources = s.resources.v)
 
 def save(s: State, props: Props): Unit = {
   val d = draft(s, props)
@@ -280,6 +323,17 @@ def close(): Unit = Store.editor := None
           <div class="field"><span>色</span>
             <ColorSwatches :value="s.color.v" :onPick="c => s.color := c" :auto="Some(calColor(s).v)" label="カレンダーの色" />
           </div>
+          <div v-if="hasResources(s)" class="field"><span>会議室・備品</span>
+            <div v-for="r in s.resources" :key="r.id" class="guest">
+              <span class="rdot" :style="dotStyle(r)"></span>
+              <span class="grow">{{ r.label }}<span class="warn small">{{ takenText(s, r) }}</span></span>
+              <button type="button" class="ghost small" title="外す" @click="removeResource(s, r)">×</button>
+            </div>
+            <select @change="pick(s, event)">
+              <option value="">＋ 会議室・備品を追加</option>
+              <option v-for="c in candidates(s)" :value="c._1">{{ c._2 }}</option>
+            </select>
+          </div>
           <div class="field"><span>ゲスト</span>
             <UserPicker :search="UserSearch.search" :hint="UserSearch.hint" :onPick="p => UserSearch(p).foreach(addGuest(s, _))" :exclude="exclude(s).v.map(_.toString)" />
             <div v-for="u in s.attendees" :key="u.id" class="guest">
@@ -319,5 +373,7 @@ def close(): Unit = Store.editor := None
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 1.2rem; }
 @media (max-width: 720px) { .grid2 { grid-template-columns: 1fr; gap: 0; } }
 .guest { display: flex; align-items: center; gap: .5rem; padding: .3rem .2rem; }
+.rdot { width: 12px; height: 12px; border-radius: 3px; flex: none; }
+.warn { color: var(--danger); display: block; }
 .actions .grow { flex: 1; }
 </style>

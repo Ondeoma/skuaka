@@ -93,7 +93,8 @@ final class AuthRoutes(oidc: Option[OidcClient],
         id.sub,
         id.name,
         id.email,
-        id.picture.filter(p => p.startsWith("https://") || p.startsWith("http://"))
+        id.picture.filter(p => p.startsWith("https://") || p.startsWith("http://")),
+        id.groups.exists(cfg.adminGroups.contains)
       ).flatMap { u =>
         if u.disabled then page("ログインできませんでした", "このユーザーは無効にされています。", Status.Forbidden)
         else AuthRoutes.this.loggedIn(u, Some(res.idToken)).flatMap(c => AuthRoutes.this.redirect(back, Some(c)))
@@ -115,14 +116,18 @@ final class AuthRoutes(oidc: Option[OidcClient],
     body[Json](req) { j =>
       val c = j.hcursor
       val name = c.get[String]("name").getOrElse("").trim
+      // 「管理者としてログイン」は ADMIN_GROUPS を設定したときだけ（OIDC のときと同じく、グループで決める設定を確かめられるように）
+      val admin = c.get[Boolean]("admin").getOrElse(false)
       if name.isEmpty then err(ErrorCode.NameRequired)
+      else if admin && cfg.adminGroups.isEmpty then err(ErrorCode.DevLoginAdminGroupsMissing)
       else
         for {
           u <- users.upsert(
             s"dev:$name",
             name,
             c.get[String]("email").toOption.map(_.trim).filter(_.contains("@")),
-            None
+            None,
+            admin
           )
           ck <- loggedIn(u, None)
           r <- Ok(Json.obj("redirect" -> SafePath.of(c.get[String]("returnTo").toOption).asJson)).map(_.addCookie(ck))

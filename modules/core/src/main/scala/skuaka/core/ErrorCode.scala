@@ -3,7 +3,7 @@ package skuaka.core
 /**
  * skuaka のエラーコード（すべてのエラーをここにまとめる）.
  * 1xxx: 認証・共通（ログイン・API トークン・プロフィール・リクエスト）, 2xxx: カレンダー（共有・公開・配信）, 3xxx: 予定（招待・返事）,
- * 4xxx: iCalendar の取り込み・URL の購読, 5xxx: 外部との連携（50xx: skaka, 51xx: プッシュ通知）,
+ * 4xxx: iCalendar の取り込み・URL の購読, 6xxx: 会議室・備品の予約, 5xxx: 外部との連携（50xx: skaka, 51xx: プッシュ通知）,
  * 9xxx: サーバー内部・バックグラウンドの処理.
  */
 enum ErrorCode(val code: String, val status: Int, val message: String) extends sbirds.shared.ErrorCode {
@@ -33,6 +33,7 @@ enum ErrorCode(val code: String, val status: Int, val message: String) extends s
   case LoginRejectedByIdp
     extends ErrorCode("SKUAKA-1025", 401, "IdP がログインを断りました。時間をおいてもう一度試すか、管理者に問い合わせてください。")
   case TooManyRequests extends ErrorCode("SKUAKA-1026", 429, "短い時間に要求が多すぎます。しばらく待ってからもう一度試してください")
+  case DevLoginAdminGroupsMissing extends ErrorCode("SKUAKA-1027", 400, "管理者としてログインするには ADMIN_GROUPS を設定してください")
   case CalendarNotFound extends ErrorCode("SKUAKA-2001", 404, "カレンダーが見つかりません")
   case CalendarOwnerOnly extends ErrorCode("SKUAKA-2002", 403, "カレンダーの所有者だけができます")
   case CalendarNotEditable extends ErrorCode("SKUAKA-2003", 403, "このカレンダーの予定は変更できません")
@@ -71,6 +72,13 @@ enum ErrorCode(val code: String, val status: Int, val message: String) extends s
   case HookNotEditable extends ErrorCode("SKUAKA-5303", 403, "通知先を変えられるのは、カレンダーの所有者と変更の権限がある人だけです")
   case PushServiceNotAllowed extends ErrorCode("SKUAKA-5101", 400, "このプッシュのサービスには送れません")
   case PushSubscriptionInvalid extends ErrorCode("SKUAKA-5102", 400, "購読の内容が正しくありません")
+  case ResourceNotFound extends ErrorCode("SKUAKA-6001", 404, "会議室・備品が見つかりません")
+  case ResourceAdminOnly extends ErrorCode("SKUAKA-6002", 403, "会議室・備品を登録・変更できるのは管理者だけです")
+  case ResourceInvalid extends ErrorCode("SKUAKA-6003", 400, "会議室・備品の内容が正しくありません")
+  case ResourceInactive extends ErrorCode("SKUAKA-6004", 400, "予約を受け付けていない会議室・備品があります")
+  case ResourceConflict extends ErrorCode("SKUAKA-6005", 409, "ほかの予定が会議室・備品を予約しています")
+  case ResourceRangeInvalid
+    extends ErrorCode("SKUAKA-6006", 400, "start と end を ISO 8601 の日時で指定してください（start より後の end. 31日まで）")
   case Unexpected extends ErrorCode("SKUAKA-9001", 500, "サーバーでエラーが発生しました")
   case PurgeFailed extends ErrorCode("SKUAKA-9002", 500, "古いデータの削除に失敗しました")
   case SubscriptionSyncFailed extends ErrorCode("SKUAKA-9003", 500, "iCalendar の購読の読み直しに失敗しました")

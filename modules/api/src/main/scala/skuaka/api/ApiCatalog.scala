@@ -65,7 +65,7 @@ object ApiCatalog {
     Endpoint(
       "POST",
       "/api/events",
-      "予定を作る {calendarId, title, description, location, allDay, start, end, timezone, color?, recurrence?, attendees: [userId], reminders: [何分前], withMeeting?: true で Web 会議（skaka）の会議室を付ける}"
+      "予定を作る {calendarId, title, description, location, allDay, start, end, timezone, color?, recurrence?, attendees: [userId], reminders: [何分前], withMeeting?: true で Web 会議（skaka）の会議室を付ける, resources?: [会議室・備品の ID]（ほかの予約と重なれば 409）}"
     ),
     Endpoint(
       "PUT",
@@ -74,6 +74,20 @@ object ApiCatalog {
     ),
     Endpoint("DELETE", "/api/events/{eventId}?scope=this|following|all&occurrence=", "予定を削除する"),
     Endpoint("POST", "/api/events/{eventId}/rsvp", "招待に返事をする {response: accepted|declined|tentative}"),
-    Endpoint("DELETE", "/api/events/{eventId}/rsvp", "招待された予定を自分のカレンダーから外す")
+    Endpoint("DELETE", "/api/events/{eventId}/rsvp", "招待された予定を自分のカレンダーから外す"),
+    Endpoint("GET", "/api/resources", "予約できる会議室・備品の一覧（管理者は all=true で受付を止めたものも）"),
+    Endpoint(
+      "POST",
+      "/api/resources",
+      "会議室・備品を登録する（管理者） {kind: room|equipment, name, description?, location?（置き場所）, capacity?（定員）, color?, active?}"
+    ),
+    Endpoint("PUT", "/api/resources/{resourceId}", "会議室・備品を変える（管理者. 項目は登録と同じ. active=false で予約の受付を止める）"),
+    Endpoint("DELETE", "/api/resources/{resourceId}", "会議室・備品を消す（管理者. 入っていた予約は外れる）"),
+    Endpoint(
+      "GET",
+      "/api/resources/bookings?from=yyyy-MM-dd&to=yyyy-MM-dd&tz=&resource=",
+      "会議室・備品の予約（繰り返しは1回ずつ. 31日まで. 予定を見られなければ題名は「予約あり」）"
+    ),
+    Endpoint("GET", "/api/resources/availability?start=&end=&exclude=", "その時間にほかの予定が予約している会議室・備品の ID（exclude は除く予定）")
   )
 }

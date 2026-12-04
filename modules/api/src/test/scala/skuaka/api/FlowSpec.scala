@@ -49,7 +49,8 @@ class FlowSpec extends munit.CatsEffectSuite {
         List(TokenScope.Read, TokenScope.Write)
       ),
       OAuthClient("reader", "reader-test-secret-0123456789", "http://localhost:5200/cb", "reader")
-    )
+    ),
+    adminGroups = Set("skuaka-admins")
   )
 
   // ---------------------------------------------------------------- 偽の skaka（Web 会議）
@@ -223,7 +224,8 @@ class FlowSpec extends munit.CatsEffectSuite {
         oauth = Some(new OAuthStore(xa)),
         importer = Some(importer),
         stui = Some(stui),
-        hooks = Some(hookService)
+        hooks = Some(hookService),
+        resources = new ResourceStore(xa)
       ).orNotFound
       (idp.routes.orNotFound, app, xa)
     }
@@ -235,7 +237,7 @@ class FlowSpec extends munit.CatsEffectSuite {
     r.headers.get[Location].map(_.uri).getOrElse(fail(s"no Location (${r.status})"))
 
   /** IdP でログインして、セッションの Cookie を受け取る. */
-  private def login(name: String, email: String): IO[String] = {
+  private def login(name: String, email: String, groups: String = ""): IO[String] = {
     val (idp, app, _) = fixture()
     for {
       r1 <- app.run(Request[IO](Method.GET, uri"/auth/login?returnTo=/week"))
@@ -245,7 +247,7 @@ class FlowSpec extends munit.CatsEffectSuite {
       _ = assertEquals(auth.params.get("code_challenge_method"), Some("S256"))
       form =
         UrlForm(List("client_id", "redirect_uri", "state", "nonce", "code_challenge").map(k => k -> auth.params(k)) ++
-          List("name" -> name, "email" -> email)*)
+          List("name" -> name, "email" -> email, "groups" -> groups)*)
       r2 <- idp.run(Request[IO](Method.POST, uri"/authorize").withEntity(form))
       cb = location(r2)
       _ = assertEquals(cb.path.renderString, "/auth/callback")
@@ -1626,5 +1628,170 @@ class FlowSpec extends munit.CatsEffectSuite {
     NetGuard.check("http://localhost:8095/x.ics", NetGuard.Policy.publicOnly).map(r =>
       assertEquals(r.left.map(CalendarImporter.rejected), Left(CalendarImporter.NotPublic))
     )
+  }
+
+  test("会議室・備品: 管理者だけが登録できる. 重なる予約は 409 で予定も保存しない. 空き・予約の一覧. 繰り返しの回. 受付の停止と削除") {
+    def ev(cal: UUID, title: String, s: String, e: String, rs: List[UUID], rec: Option[Recurrence] = None) =
+      EventReq(cal, title, "", "", false, s, e, "Asia/Tokyo", None, rec, Nil, Nil, None, resources = Some(rs))
+    for {
+      admin <- login("総務", "soumu@example.com", "staff, skuaka-admins")
+      a <- login("会議室 甲", "kou@example.com", "staff")
+      b <- login("会議室 乙", "otsu@example.com")
+      am <- call(admin, Method.GET, "/api/me").flatMap(json[MeDto])
+      me <- call(a, Method.GET, "/api/me").flatMap(json[MeDto])
+      _ = assert(am.admin && !me.admin)
+      // 管理者でなければ登録できない. 入力は確かめる
+      no <- call(a, Method.POST, "/api/resources", Some(ResourceReq(ResourceKind.Room, "第1会議室").asJson))
+      _ = assertEquals(no.status, Status.Forbidden)
+      bad <- call(admin, Method.POST, "/api/resources", Some(ResourceReq("car", "社用車").asJson))
+      _ = assertEquals(bad.status, Status.BadRequest)
+      room <- call(
+        admin,
+        Method.POST,
+        "/api/resources",
+        Some(ResourceReq(ResourceKind.Room, "第1会議室", location = "3階", capacity = Some(8)).asJson)
+      )
+        .flatMap(json[ResourceDto])
+      pj <- call(admin, Method.POST, "/api/resources", Some(ResourceReq(ResourceKind.Equipment, "プロジェクター").asJson))
+        .flatMap(json[ResourceDto])
+      _ = assertEquals(room.label, "第1会議室（3階・8人）")
+      list <- call(a, Method.GET, "/api/resources").flatMap(json[List[ResourceDto]])
+      _ = assertEquals(list.map(_.name), List("第1会議室", "プロジェクター"))
+      ca <- call(a, Method.GET, "/api/calendars").flatMap(json[List[CalendarDto]]).map(_.head)
+      cb <- call(b, Method.GET, "/api/calendars").flatMap(json[List[CalendarDto]]).map(_.head)
+      // 甲が 10:00〜11:00（日本時間）に第1会議室を押さえる
+      e1 <- call(
+        a,
+        Method.POST,
+        "/api/events",
+        Some(ev(ca.id, "企画会議", "2031-03-03T01:00:00Z", "2031-03-03T02:00:00Z", List(room.id)).asJson)
+      )
+        .flatMap(json[EventDto])
+      _ = assertEquals(e1.resources.map(_.id), List(room.id))
+      // 乙が 10:30 から押さえようとすると 409. 予定も作られない
+      clash <- call(
+        b,
+        Method.POST,
+        "/api/events",
+        Some(ev(cb.id, "面談", "2031-03-03T01:30:00Z", "2031-03-03T02:30:00Z", List(room.id)).asJson)
+      )
+      _ = assertEquals(clash.status, Status.Conflict)
+      msg <- clash.bodyText.compile.string
+      _ = assert(
+        msg.contains("SKUAKA-6005") && msg.contains("第1会議室") && msg.contains("10:30〜11:30 に、会議室 甲 さんの予約と重なります"),
+        msg
+      )
+      none <- call(b, Method.GET, "/api/events/search?q=%E9%9D%A2%E8%AB%87").flatMap(json[List[OccurrenceDto]])
+      _ = assertEquals(none, Nil)
+      // 終わりと始まりが同じなら重ならない
+      e2 <- call(
+        b,
+        Method.POST,
+        "/api/events",
+        Some(ev(cb.id, "面談", "2031-03-03T02:00:00Z", "2031-03-03T03:00:00Z", List(room.id)).asJson)
+      )
+        .flatMap(json[EventDto])
+      // 空き: 10:00〜11:00 は予約あり. 甲の予定を編集しているときは、その予定を除く
+      busy <- call(
+        a,
+        Method.GET,
+        "/api/resources/availability?start=2031-03-03T01:00:00Z&end=2031-03-03T02:00:00Z"
+      ).flatMap(json[List[UUID]])
+      _ = assertEquals(busy, List(room.id))
+      free <- call(
+        a,
+        Method.GET,
+        s"/api/resources/availability?start=2031-03-03T01:00:00Z&end=2031-03-03T02:00:00Z&exclude=${e1.id}"
+      )
+        .flatMap(json[List[UUID]])
+      _ = assertEquals(free, Nil)
+      // 予約の一覧: 乙からは甲の予定の題名は見えない（予約した人は見える）. 自分の予定は開ける
+      bs <- call(
+        b,
+        Method.GET,
+        "/api/resources/bookings?from=2031-03-03&to=2031-03-04&tz=Asia/Tokyo"
+      ).flatMap(json[List[BookingDto]])
+      _ = assertEquals(
+        bs.map(x => (x.title, x.organizer.map(_.name), x.occurrence.isDefined)),
+        List(
+          (Bookings.HiddenTitle, Some("会議室 甲"), false),
+          ("面談", Some("会議室 乙"), true)
+        )
+      )
+      // 甲が予定を 11:30 へ動かすと、乙の予約と重なるので 409（会議室は今のまま押さえている）
+      moved <- call(
+        a,
+        Method.PUT,
+        s"/api/events/${e1.id}",
+        Some(ev(ca.id, "企画会議", "2031-03-03T02:30:00Z", "2031-03-03T03:30:00Z", Nil).copy(
+          resources = None,
+          version = Some(e1.version)
+        ).asJson)
+      )
+      _ = assertEquals(moved.status, Status.Conflict)
+      // 毎週の予定でプロジェクターを押さえると、3回目に重なる1回だけの予約は断る. その回を除けば入る
+      w <- call(
+        a,
+        Method.POST,
+        "/api/events",
+        Some(ev(
+          ca.id,
+          "週次",
+          "2031-03-04T05:00:00Z",
+          "2031-03-04T06:00:00Z",
+          List(pj.id),
+          Some(Recurrence(Recurrence.Weekly))
+        ).asJson)
+      )
+        .flatMap(json[EventDto])
+      third <- call(
+        b,
+        Method.POST,
+        "/api/events",
+        Some(ev(cb.id, "発表", "2031-03-18T05:30:00Z", "2031-03-18T06:30:00Z", List(pj.id)).asJson)
+      )
+      _ = assertEquals(third.status, Status.Conflict)
+      _ <- call(a, Method.DELETE, s"/api/events/${w.id}?scope=this&occurrence=2031-03-18T05:00:00Z").map(r =>
+        assertEquals(r.status, Status.NoContent)
+      )
+      ok <- call(
+        b,
+        Method.POST,
+        "/api/events",
+        Some(ev(cb.id, "発表", "2031-03-18T05:30:00Z", "2031-03-18T06:30:00Z", List(pj.id)).asJson)
+      )
+      _ = assertEquals(ok.status, Status.Created)
+      // 受付を止めると新しく押さえられない. 押さえている予定はそのまま変えられる
+      _ <- call(
+        admin,
+        Method.PUT,
+        s"/api/resources/${room.id}",
+        Some(ResourceReq(ResourceKind.Room, "第1会議室", active = false).asJson)
+      )
+        .flatMap(json[ResourceDto])
+      stopped <- call(
+        b,
+        Method.POST,
+        "/api/events",
+        Some(ev(cb.id, "雑談", "2031-03-05T01:00:00Z", "2031-03-05T02:00:00Z", List(room.id)).asJson)
+      )
+      _ = assertEquals(stopped.status, Status.BadRequest)
+      kept <- call(
+        b,
+        Method.PUT,
+        s"/api/events/${e2.id}",
+        Some(ev(cb.id, "面談（変更）", "2031-03-03T02:00:00Z", "2031-03-03T03:00:00Z", List(room.id)).copy(version =
+          Some(e2.version)
+        ).asJson)
+      )
+        .flatMap(json[EventDto])
+      _ = assertEquals(kept.resources.map(_.id), List(room.id))
+      active <- call(a, Method.GET, "/api/resources").flatMap(json[List[ResourceDto]])
+      _ = assertEquals(active.map(_.name), List("プロジェクター"))
+      // 消すと予約は外れ、予定は残る
+      _ <- call(admin, Method.DELETE, s"/api/resources/${pj.id}").map(r => assertEquals(r.status, Status.NoContent))
+      wAfter <- call(a, Method.GET, s"/api/events/${w.id}").flatMap(json[EventDto])
+      _ = assertEquals(wAfter.resources, Nil)
+    } yield ()
   }
 }

@@ -33,6 +33,7 @@ def create(): Unit = {
   <div class="sb">
     <button class="create" @click="create()"><span class="plus">＋</span> 作成</button>
     <MiniMonth />
+    <RouterLink to="/resources" class="reslink"><span class="ri">🏢</span> 会議室・備品の予約</RouterLink>
     <div class="group">
       <div class="gh"><span>マイカレンダー</span><button class="ghost small" title="カレンダーを追加（新しいカレンダー・URL で購読・ファイルから取り込む）" @click="Store.addCalendar := true">＋</button></div>
       <div v-for="c in mine" :key="c.id" class="cal">
@@ -60,6 +61,9 @@ def create(): Unit = {
 .create:hover { box-shadow: 0 2px 6px rgba(0,0,0,.22), 0 4px 14px rgba(0,0,0,.12); background: var(--hover); }
 .plus { font-size: 1.4rem; color: var(--accent); line-height: 1; }
 .group { margin-top: 1rem; }
+.reslink { display: flex; align-items: center; gap: .5rem; margin-top: .8rem; padding: .45rem .6rem; border-radius: 8px; color: var(--fg); font-size: .88rem;
+  font-weight: 600; text-decoration: none; }
+.reslink:hover { background: var(--hover); }
 .gh { display: flex; align-items: center; justify-content: space-between; font-size: .85rem; font-weight: 600; padding: .2rem .4rem; }
 .cal { display: flex; align-items: center; border-radius: 6px; padding: 0 .2rem; }
 .cal:hover { background: var(--hover); }

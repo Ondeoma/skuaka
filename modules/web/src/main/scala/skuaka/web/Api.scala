@@ -16,10 +16,10 @@ object Api extends sbirds.web.ApiBase {
 
   def clientConfig(): Future[ClientConfigDto] = get[ClientConfigDto]("/api/client-config")
   def me(): Future[MeDto] = get[MeDto]("/api/me")
-  def devLogin(name: String, email: String, returnTo: String): Future[Json] =
+  def devLogin(name: String, email: String, returnTo: String, admin: Boolean = false): Future[Json] =
     post[Json](
       "/auth/dev-login",
-      Json.obj("name" -> name.asJson, "email" -> email.asJson, "returnTo" -> returnTo.asJson)
+      Json.obj("name" -> name.asJson, "email" -> email.asJson, "returnTo" -> returnTo.asJson, "admin" -> admin.asJson)
     )
   def logout(): Future[String] = post[Json]("/auth/logout").map(_.hcursor.get[String]("redirect").getOrElse("/"))
   def users(q: String): Future[List[UserBrief]] = get[List[UserBrief]]("/api/users?q=" + enc(q))
@@ -112,4 +112,23 @@ object Api extends sbirds.web.ApiBase {
 
   /** 招待された予定を自分のカレンダーから外す. */
   def leaveEvent(id: UUID): Future[Unit] = delete(s"/api/events/$id/rsvp")
+
+  // ---------------------------------------------------------------- 会議室・備品
+
+  /** all は管理者が予約の受付を止めたものも見るとき. */
+  def resources(all: Boolean = false): Future[List[ResourceDto]] =
+    get[List[ResourceDto]]("/api/resources" + (if (all) "?all=true" else ""))
+  def createResource(r: ResourceReq): Future[ResourceDto] = post[ResourceDto]("/api/resources", r.asJson)
+  def updateResource(id: UUID, r: ResourceReq): Future[ResourceDto] = put[ResourceDto](s"/api/resources/$id", r.asJson)
+  def deleteResource(id: UUID): Future[Unit] = delete(s"/api/resources/$id")
+
+  /** 予約の一覧（from・to は日付. to は含まない）. */
+  def bookings(from: String, to: String): Future[List[BookingDto]] =
+    get[List[BookingDto]](s"/api/resources/bookings?from=$from&to=$to&tz=${enc(Cal.timezone())}")
+
+  /** [start, end) にほかの予定が予約している会議室・備品（exclude は編集中の予定）. */
+  def availability(start: String, end: String, exclude: Option[UUID]): Future[List[UUID]] =
+    get[List[UUID]](
+      s"/api/resources/availability?start=${enc(start)}&end=${enc(end)}" + exclude.fold("")(id => s"&exclude=$id")
+    )
 }

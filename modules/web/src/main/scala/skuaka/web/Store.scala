@@ -29,7 +29,8 @@ final case class Draft(id: Option[UUID],
                        attendees: List[UserBrief],
                        reminders: List[Int],
                        version: Option[Int],
-                       withMeeting: Boolean = false) {
+                       withMeeting: Boolean = false,
+                       resources: List[ResourceDto] = Nil) {
 
   def toReq: EventReq = {
     val (s, e) =
@@ -49,7 +50,8 @@ final case class Draft(id: Option[UUID],
       attendees.map(_.id),
       reminders,
       version,
-      Option.when(withMeeting)(true)
+      Option.when(withMeeting)(true),
+      Some(resources.map(_.id))
     )
   }
 }
@@ -67,6 +69,9 @@ object Store {
   val guest: RV[Option[(String, PublicCalendarDto)]] = RV(None)
   val config: RV[Option[ClientConfigDto]] = RV(None)
   val calendars: RV[List[CalendarDto]] = RV(Nil)
+
+  /** 予約できる会議室・備品（受付を止めたものは含まない）. */
+  val resources: RV[List[ResourceDto]] = RV(Nil)
   val occurrences: RV[List[OccurrenceDto]] = RV(Nil)
   val loading: RV[Boolean] = RV(false)
 
@@ -181,6 +186,11 @@ object Store {
 
   def loadCalendars(): Future[Unit] = Api.calendars().map(cs => calendars := cs)
 
+  def loadResources(): Future[Unit] = Api.resources().map(rs => resources := rs)
+
+  /** 管理者（会議室・備品を登録できる）か. */
+  def isAdmin: CRV[Boolean] = me.mapC(_.exists(_.admin))
+
   def loadSkaka(): Future[Unit] = loadLink("skaka")
 
   /** 連携の状態を読み直す（p は skaka か stui）. */
@@ -278,7 +288,8 @@ object Store {
              startMin: Int = -1,
              endMin: Int = -1,
              allDay: Boolean = false,
-             endDate: Option[String] = None): Unit =
+             endDate: Option[String] = None,
+             resources: List[ResourceDto] = Nil): Unit =
     if (guest.v.isEmpty) defaultCalendar match {
       case None => Toasts.show("予定を入れられるカレンダーがありません", error = true)
       case Some(c) =>
@@ -306,7 +317,8 @@ object Store {
           None,
           Nil,
           if (allDay) Nil else List(10),
-          None
+          None,
+          resources = resources
         ))
     }
 
@@ -335,7 +347,8 @@ object Store {
       e.recurrence,
       e.attendees.map(_.user),
       e.reminders,
-      Some(e.version)
+      Some(e.version),
+      resources = e.resources
     )
     else Draft(
       Some(e.id),
@@ -355,7 +368,8 @@ object Store {
       e.recurrence,
       e.attendees.map(_.user),
       e.reminders,
-      Some(e.version)
+      Some(e.version),
+      resources = e.resources
     )
 
   /** 繰り返しの予定なら、どの範囲に適用するかを聞いてから f（verb は「変更」「削除」）. */
@@ -444,6 +458,7 @@ object Store {
     reminders.start()
     Keys.install()
     loadSkaka().failed.foreach(_ => ())
+    loadResources().failed.foreach(_ => ())
     loadLink("stui").failed.foreach(_ => ())
     openLinked()
   }

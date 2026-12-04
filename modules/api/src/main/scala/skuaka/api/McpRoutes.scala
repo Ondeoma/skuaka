@@ -159,7 +159,8 @@ final class McpRoutes(api: HttpRoutes[IO], sessions: SessionAuth, publicUrl: Str
       "description" -> "通知（何分前の一覧. 例 [10, 1440]. [] で通知しない. 5つまで）. 置き換え".asJson
     ),
     "color" -> str("予定の色 #rrggbb（空文字で既定の色）"),
-    "withMeeting" -> bool("Web 会議（skaka）の会議室を作り、場所に URL を入れる（skaka と連携しているときだけ. 付け済みなら何もしない）")
+    "withMeeting" -> bool("Web 会議（skaka）の会議室を作り、場所に URL を入れる（skaka と連携しているときだけ. 付け済みなら何もしない）"),
+    "resources" -> strs("押さえる会議室・備品（名前か ID. list_resources で探す）. 置き換え. [] で外す. ほかの予約と重なれば保存しない")
   )
 
   /** 予定の入力を、元（変更なら今の予定）に重ねて EventReq にする. */
@@ -220,6 +221,12 @@ final class McpRoutes(api: HttpRoutes[IO], sessions: SessionAuth, publicUrl: Str
         IO.pure(Right(cur.toList.flatMap(_.attendees.map(_.user.id)).filterNot(id => cur.exists(_.organizer.id == id))))
     }
 
+    // 省けば、作成は押さえない、変更は今のまま
+    val held: IO[Either[String, Option[List[UUID]]]] = a.get[List[String]]("resources").toOption match {
+      case None => IO.pure(Right(None))
+      case Some(vs) => resourceIds(c, vs.map(_.trim).filter(_.nonEmpty)).mapR(Some(_))
+    }
+
     val cal: IO[Either[String, UUID]] = opt(a, "calendar").filter(_.nonEmpty) match {
       case None if cur.isDefined => IO.pure(Right(cur.get.calendarId))
       case v => calendar(c, v).mapR(_.id)
@@ -228,28 +235,42 @@ final class McpRoutes(api: HttpRoutes[IO], sessions: SessionAuth, publicUrl: Str
     lift(span).andThen(sp =>
       lift(recurrence).andThen(rec =>
         cal.andThen(cid =>
-          attendees.mapR { as =>
-            EventReq(
-              cid,
-              opt(a, "title").orElse(cur.map(_.title)).getOrElse(""),
-              opt(a, "description").orElse(cur.map(_.description)).getOrElse(""),
-              opt(a, "location").orElse(cur.map(_.location)).getOrElse(""),
-              allDay,
-              sp.startText,
-              sp.endText,
-              cur.filter(_ => start.isEmpty).map(_.timezone).getOrElse(c.zone.getId),
-              color,
-              rec,
-              as,
-              reminders,
-              cur.map(_.version),
-              a.get[Boolean]("withMeeting").toOption
-            )
-          }
+          held.andThen(rs =>
+            attendees.mapR { as =>
+              EventReq(
+                cid,
+                opt(a, "title").orElse(cur.map(_.title)).getOrElse(""),
+                opt(a, "description").orElse(cur.map(_.description)).getOrElse(""),
+                opt(a, "location").orElse(cur.map(_.location)).getOrElse(""),
+                allDay,
+                sp.startText,
+                sp.endText,
+                cur.filter(_ => start.isEmpty).map(_.timezone).getOrElse(c.zone.getId),
+                color,
+                rec,
+                as,
+                reminders,
+                cur.map(_.version),
+                a.get[Boolean]("withMeeting").toOption,
+                rs
+              )
+            }
+          )
         )
       )
     )
   }
+
+  /** 会議室・備品の名前か ID を ID にする（名前は完全に一致するものを先に、なければ含むもの）. */
+  private def resourceIds(c: Ctx, vs: List[String]): IO[Either[String, List[UUID]]] =
+    if vs.isEmpty then IO.pure(Right(Nil))
+    else
+      c.call.as[List[ResourceDto]](Method.GET, path("api", "resources")).mapR { rs =>
+        vs.traverse(v =>
+          rs.find(_.id.toString == v).orElse(rs.find(_.name == v)).orElse(rs.find(_.name.contains(v))).map(_.id)
+            .toRight(s"会議室・備品「$v」が見つかりません（list_resources で確かめてください）")
+        )
+      }.map(_.flatten)
 
   private def scopeQuery(u: Uri, a: ACursor): Uri =
     List("scope" -> opt(a, "scope"), "occurrence" -> opt(a, "occurrence")).collect {
@@ -295,6 +316,7 @@ final class McpRoutes(api: HttpRoutes[IO], sessions: SessionAuth, publicUrl: Str
       Option.when(e.attendees.nonEmpty)("ゲスト: " + e.attendees.map(x =>
         s"${x.user.name}${x.user.email.fold("")(m => s" <$m>")}（${Rsvp.label(x.response)}）"
       ).mkString("、")),
+      Option.when(e.resources.nonEmpty)("会議室・備品: " + e.resources.map(_.label).mkString("、")),
       e.myResponse.map(r => s"自分の返事: ${Rsvp.label(r)}"),
       Some(s"通知: ${Reminders.text(e.reminders)}"),
       Some(s"変更できる: ${if e.canEdit then "はい" else "いいえ"}"),
@@ -521,6 +543,47 @@ final class McpRoutes(api: HttpRoutes[IO], sessions: SessionAuth, publicUrl: Str
         }
     },
     Tool(
+      "list_resources",
+      "予約できる会議室・備品の一覧（種類・置き場所・定員）. start と end を渡すと、その時間が空いているかも出す. 予約は create_event・update_event の resources で行う.",
+      schema(
+        Nil,
+        "start" -> str("空きを調べる開始（yyyy-MM-ddTHH:mm）"),
+        "end" -> str("空きを調べる終わり（yyyy-MM-ddTHH:mm）"),
+        "kind" -> oneOf("種類で絞る. room: 会議室 / equipment: 備品", ResourceKind.Room, ResourceKind.Equipment)
+      ),
+      readOnly = true
+    ) {
+      (c, a) =>
+        val when = (opt(a, "start").filter(_.nonEmpty), opt(a, "end").filter(_.nonEmpty)) match {
+          case (Some(s), Some(e)) => (instant(s, c.zone), instant(e, c.zone)).tupled.map(Some(_))
+          case (None, None) => Right(None)
+          case _ => Left("start と end は両方を指定してください")
+        }
+        lift(when).andThen { w =>
+          val busy: IO[Either[String, Option[Set[UUID]]]] = w.fold(IO.pure(Right(None))) { (s, e) =>
+            c.call.as[List[UUID]](
+              Method.GET,
+              path("api", "resources", "availability").withQueryParam(
+                "start",
+                s.toString
+              ).withQueryParam("end", e.toString)
+            ).mapR(xs => Some(xs.toSet))
+          }
+          c.call.as[List[ResourceDto]](Method.GET, path("api", "resources")).andThen(rs =>
+            busy.mapR { b =>
+              val shown = rs.filter(r => opt(a, "kind").forall(_ == r.kind))
+              if shown.isEmpty then "会議室・備品は登録されていません"
+              else
+                shown.map { r =>
+                  val state = b.fold("")(xs => if xs.contains(r.id) then "（予約あり）" else "（空き）")
+                  s"- [${ResourceKind.label(r.kind)}] ${r.label}$state" +
+                    Option.when(r.description.nonEmpty)(s" ${r.description}").getOrElse("") + s" resourceId=${r.id}"
+                }.mkString("\n")
+            }
+          )
+        }
+    },
+    Tool(
       "find_free_time",
       "自分（と people の人）の予定が入っていない時間を探す. 自分の予定は自分のカレンダーと招待された予定、ほかの人の予定はその人のカレンダーのうち見えるもの" +
         "（チームに公開されたものは list_team_calendars・add_team_calendar で加える）. 終日の予定と、不参加と返事した予定は空きとみなす.",
@@ -625,7 +688,7 @@ final class McpRoutes(api: HttpRoutes[IO], sessions: SessionAuth, publicUrl: Str
       ("skuaka（チームのカレンダー）の予定を読み書きするツールです。日時はこのトークンの持ち主のタイムゾーン（get_me で分かる）で、" +
         "yyyy-MM-ddTHH:mm の形で渡します。予定は list_events・search_events で探し、eventId で get_event・update_event・delete_event を呼びます。" +
         "繰り返しの予定の1回だけを変えるときは list_events の occurrence と scope=this を渡します。" +
-        "会議の時間を決めるときは find_free_time が使えます。専用のツールがない操作は list_api_endpoints で REST API を調べ、call_api で行えます。" +
+        "会議の時間を決めるときは find_free_time が使えます。会議室・備品は list_resources で空きを調べ、create_event の resources で予約します。専用のツールがない操作は list_api_endpoints で REST API を調べ、call_api で行えます。" +
         (if p.canWrite then "" else "このトークンは参照のみなので、変更するツールは使えません。"))
   }
 }

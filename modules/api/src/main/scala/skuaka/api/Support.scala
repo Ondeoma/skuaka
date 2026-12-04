@@ -16,7 +16,8 @@ final case class ApiConfig(cookieSecure: Boolean,
                            devLogin: Boolean = false,
                            rateLimit: RateLimitConfig = RateLimitConfig(),
                            version: String = "0.1.0",
-                           oauthClients: List[OAuthClient] = Nil)
+                           oauthClients: List[OAuthClient] = Nil,
+                           adminGroups: Set[String] = Set.empty)
 
 /** 認可を求める兄弟のサービス（OAUTH_CLIENTS で登録する）. redirectUri は完全一致で照合する. scopes は許すスコープ（read・write）. */
 type OAuthClient = sbirds.oauth.OAuthClient

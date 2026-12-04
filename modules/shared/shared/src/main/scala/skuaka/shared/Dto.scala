@@ -45,7 +45,9 @@ final case class MeDto(
   appNames: Map[String, String] = Map.empty,
   /** stui と連携しているとき、リマインダー・招待を stui の DM でも受け取るか */
   chatReminders: Boolean = true,
-  chatInvites: Boolean = true)
+  chatInvites: Boolean = true,
+  /** 管理者（会議室・備品を登録・変更できる. IdP のグループが ADMIN_GROUPS に入っている人） */
+  admin: Boolean = false)
   derives Encoder.AsObject, Decoder {
   def brief: UserBrief = UserBrief(id, name, email, avatarUrl)
 }
@@ -260,6 +262,7 @@ object Reminders {
 /**
  * 予定の作成・変更. start / end は終日なら日付、そうでなければ UTC の日時. timezone は繰り返しを展開する基準のタイムゾーン.
  * reminders は通知（何分前の一覧. 空なら通知しない）. withMeeting なら、保存したあとで Web 会議（skaka）の会議室を作り、場所に URL を入れる.
+ * resources は押さえる会議室・備品（省くと、作成では押さえない、変更では今のまま）. ほかの予約と重なれば 409 で、予定も保存しない.
  */
 final case class EventReq(calendarId: UUID,
                           title: String,
@@ -274,10 +277,14 @@ final case class EventReq(calendarId: UUID,
                           attendees: List[UUID],
                           reminders: List[Int],
                           version: Option[Int],
-                          withMeeting: Option[Boolean] = None)
+                          withMeeting: Option[Boolean] = None,
+                          resources: Option[List[UUID]] = None)
   derives Encoder.AsObject, Decoder
 
-/** 予定（繰り返しの元の定義）. meetingError は、Web 会議の会議室を作れなかったとき（予定は保存してある）. */
+/**
+ * 予定（繰り返しの元の定義）. meetingError は、Web 会議の会議室を作れなかったとき（予定は保存してある）.
+ * resources は押さえた会議室・備品（予定あり・なしのみの予定では伏せる）.
+ */
 final case class EventDto(id: UUID,
                           calendarId: UUID,
                           title: String,
@@ -296,7 +303,8 @@ final case class EventDto(id: UUID,
                           myResponse: Option[String],
                           version: Int,
                           busy: Boolean = false,
-                          meetingError: Option[String] = None)
+                          meetingError: Option[String] = None,
+                          resources: List[ResourceDto] = Nil)
   derives Encoder.AsObject, Decoder
 
 /**
@@ -438,3 +446,64 @@ final case class HookDeliveryDto(id: UUID,
 
 /** 投稿先に選べる stui のチャンネル（自分が参加しているもの）. */
 final case class StuiChannelDto(id: String, name: String, kind: String) derives Encoder.AsObject, Decoder
+
+// ---------------------------------------------------------------- 会議室・備品の予約
+
+/** 予約できるものの種類. */
+object ResourceKind {
+  val Room = "room"
+  val Equipment = "equipment"
+  val all: List[String] = List(Room, Equipment)
+  def label(k: String): String = if (k == Room) "会議室" else "備品"
+
+  /** 色を選ばなかったときの色. */
+  def defaultColor(k: String): String = if (k == Room) "#3f51b5" else "#0b8043"
+}
+
+/**
+ * 会議室・備品. location は置き場所（3階・本社など）、capacity は会議室の定員.
+ * active でないものは新しく予約できない（入っている予約はそのまま）.
+ */
+final case class ResourceDto(id: UUID,
+                             kind: String,
+                             name: String,
+                             description: String,
+                             location: String,
+                             capacity: Option[Int],
+                             color: String,
+                             active: Boolean) derives Encoder.AsObject, Decoder {
+
+  /** 「第1会議室（3階・8人）」. */
+  def label: String = {
+    val extra = List(location.trim).filter(_.nonEmpty) ++ capacity.map(c => s"${c}人")
+    if (extra.isEmpty) name else s"$name（${extra.mkString("・")}）"
+  }
+}
+
+/** 会議室・備品を作る・変える（管理者）. */
+final case class ResourceReq(kind: String,
+                             name: String,
+                             description: String = "",
+                             location: String = "",
+                             capacity: Option[Int] = None,
+                             color: Option[String] = None,
+                             active: Boolean = true) derives Encoder.AsObject, Decoder
+
+/**
+ * 会議室・備品の予約の1回（繰り返しは展開したもの）. title は予定を見られる人にだけ返す（見られなければ「予約あり」）.
+ * organizer は予約した人（だれに相談すればよいか分かるよう、予定を見られなくても返す）.
+ * occurrence は予定を見られるときの1回分（画面で詳細を開く）.
+ */
+final case class BookingDto(resourceId: UUID,
+                            eventId: UUID,
+                            title: String,
+                            allDay: Boolean,
+                            start: String,
+                            end: String,
+                            organizer: Option[UserBrief],
+                            occurrence: Option[OccurrenceDto]) derives Encoder.AsObject, Decoder
+
+/** 予定を見られない人に出す、予約の題名. */
+object Bookings {
+  val HiddenTitle = "予約あり"
+}

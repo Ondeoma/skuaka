@@ -10,6 +10,8 @@ else
   export DEV_LOGIN=true
   unset OIDC_ISSUER OIDC_CLIENT_ID OIDC_CLIENT_SECRET
 fi
+# 管理者（会議室・備品を登録する人）: IdP のグループ。開発用のログインでは「管理者としてログイン」、OIDC=dev では IdP の画面のグループに書く
+export ADMIN_GROUPS=${ADMIN_GROUPS:-skuaka-admins}
 # 秘密の値の暗号化の鍵（開発用. 本番では十分に長い乱数にする）
 export APP_SECRET=${APP_SECRET:-skuaka-dev-app-secret-0123456789}
 # Web 会議（skaka）との連携: skaka の開発環境（画面 :5177. /oauth・/api を skaka のサーバーへ中継）に登録済みの値

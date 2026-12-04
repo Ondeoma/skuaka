@@ -19,6 +19,7 @@ val routes: PathPatternRoutes = List(
   ("/login", _ => LoginView()),
   ("/search", _ => SearchView()),
   ("/settings", _ => SettingsView()),
+  ("/resources", _ => ResourcesView()),
 )
 
 def mounted(s: State): Unit = {
@@ -49,8 +50,8 @@ def logout(): Unit = Toasts.report(Api.logout())(url => dom.window.location.href
 
 def onCalendar = Router.href.mapC(h => new dom.URL(h).pathname == "/")
 def loggedIn = Store.me.mapC(_.isDefined)
-/** カレンダーを見ている（ログインしたか、公開リンク）. */
-def browsing = computed(Store.me.v.isDefined || Store.guest.v.isDefined)
+/** カレンダーを見ている（ログインしたか、公開リンク）. 会議室・備品の表は自分で日付を動かす. */
+def browsing = computed((Store.me.v.isDefined || Store.guest.v.isDefined) && new dom.URL(Router.href.v).pathname != "/resources")
 def guestText = Store.guest.mapC(_.map((_, c) => s"${c.owner.name} さんの「${c.name}」（${TeamAccess.label(c.access)}・閲覧のみ）").getOrElse(""))
 def isGuest = Store.guest.mapC(_.isDefined)
 def homeLink = computed(Store.home)

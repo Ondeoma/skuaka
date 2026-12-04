@@ -18,6 +18,9 @@ def when(props: Props): String = Store.timeText(props.occ, withDate = true)
 def repeatText(s: State) = s.ev.mapC(_.flatMap(_.recurrence).map(_.describe).getOrElse(""))
 def desc(s: State) = s.ev.mapC(_.map(_.description).getOrElse(""))
 def meeting(props: Props): Option[String] = Store.meetingUrl(props.occ.location)
+def resources(s: State) = s.ev.mapC(_.map(_.resources).getOrElse(Nil))
+def hasResources(s: State) = resources(s).mapC(_.nonEmpty)
+def rStyle(r: ResourceDto): String = s"background: ${r.color}"
 def reminderText(s: State) = s.ev.mapC(_.map(_.reminders).filter(_.nonEmpty).map(Reminders.text).getOrElse(""))
 def guests(s: State) = s.ev.mapC(_.map(_.attendees).getOrElse(Nil))
 // 公開リンクで見ているときは主催者を出さない（持ち主のカレンダーなので）
@@ -67,6 +70,9 @@ def leave(props: Props): Unit =
     <div v-if="props.occ.location.nonEmpty" class="line"><span class="ic">📍</span><span class="loc">{{ props.occ.location }}</span></div>
     <div v-if="meeting(props).isDefined" class="line"><span class="ic"><span class="ico ico-video"></span></span>
       <a class="btn primary" :href='meeting(props).getOrElse("")' target="_blank" rel="noopener">Web 会議に参加</a></div>
+    <div v-if="hasResources(s)" class="line"><span class="ic">🏢</span>
+      <div class="grow"><div v-for="r in resources(s)" :key="r.id" class="res"><span class="rdot" :style="rStyle(r)"></span>{{ r.label }}</div></div>
+    </div>
     <div v-if="hasGuests(s)" class="line">
       <span class="ic">👥</span>
       <div class="grow">
@@ -102,6 +108,8 @@ def leave(props: Props): Unit =
 .desc { white-space: pre-wrap; word-break: break-word; }
 .loc { word-break: break-all; }
 .guest { display: flex; align-items: center; gap: .5rem; padding: .25rem 0; }
+.res { display: flex; align-items: center; gap: .5rem; }
+.rdot { width: 12px; height: 12px; border-radius: 3px; flex: none; }
 .mk { font-weight: 700; width: 1.2rem; text-align: center; }
 .mk.accepted { color: var(--ok); }
 .mk.declined { color: var(--danger); }

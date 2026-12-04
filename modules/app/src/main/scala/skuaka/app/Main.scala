@@ -117,7 +117,8 @@ object Main extends IOApp.Simple {
           Some(new OAuthStore(xa)),
           Some(importer),
           stui,
-          Some(hooks)
+          Some(hooks),
+          new ResourceStore(xa)
         ) <+>
           SecurityHeaders(ApiRoutes.headers(cfg.api))(
             Health.routes(Database.ping(xa)) <+> RumRoutes.routes <+> web.getOrElse(HttpRoutes.empty[IO])

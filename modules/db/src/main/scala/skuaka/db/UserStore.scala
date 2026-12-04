@@ -21,7 +21,8 @@ final case class User(id: UUID,
                       disabled: Boolean,
                       avatarUploaded: Boolean,
                       chatReminders: Boolean = true,
-                      chatInvites: Boolean = true) {
+                      chatInvites: Boolean = true,
+                      admin: Boolean = false) {
   def me: MeDto = MeDto(
     id,
     name,
@@ -30,7 +31,8 @@ final case class User(id: UUID,
     timezone,
     avatarUploaded,
     chatReminders = chatReminders,
-    chatInvites = chatInvites
+    chatInvites = chatInvites,
+    admin = admin
   )
   def brief: UserBrief = me.brief
 }
@@ -48,15 +50,21 @@ object UserCols {
 final class UserStore(xa: Transactor[IO]) extends TxStore(xa) {
 
   private val cols = fr"app_user.id, sub, name, email," ++ UserCols.avatar("app_user") ++
-    fr", timezone, disabled, avatar_version is not null, chat_reminders, chat_invites"
+    fr", timezone, disabled, avatar_version is not null, chat_reminders, chat_invites, is_admin"
 
-  /** ログインのたびに作成・更新する（名前・メール・アイコンは IdP の値に合わせる）. */
-  def upsert(sub: String, name: String, email: Option[String], avatar: Option[String]): IO[User] = tx(
-    (fr"""insert into app_user (id, sub, name, email, avatar_url, last_login_at) values (${UUID.randomUUID()}, $sub, $name, $email, $avatar, now())
+  /** ログインのたびに作成・更新する（名前・メール・アイコン・管理者かは IdP の値に合わせる）. */
+  def upsert(sub: String,
+             name: String,
+             email: Option[String],
+             avatar: Option[String],
+             admin: Boolean = false): IO[User] =
+    tx(
+      (fr"""insert into app_user (id, sub, name, email, avatar_url, is_admin, last_login_at)
+          values (${UUID.randomUUID()}, $sub, $name, $email, $avatar, $admin, now())
           on conflict (sub) do update set name = excluded.name, email = excluded.email,
-            avatar_url = excluded.avatar_url, last_login_at = now()
+            avatar_url = excluded.avatar_url, is_admin = excluded.is_admin, last_login_at = now()
           returning""" ++ cols).query[User].unique
-  )
+    )
 
   def find(id: UUID): IO[Option[User]] = tx(findC(id))
 
@@ -69,6 +77,8 @@ final class UserStore(xa: Transactor[IO]) extends TxStore(xa) {
       (fr"select" ++ cols ++ fr"from app_user where id = any(${ids.distinct.toArray})").query[User].to[List].map(_.map(
         u => u.id -> u.brief
       ).toMap)
+
+  def briefsOf(ids: List[UUID]): IO[Map[UUID, UserBrief]] = tx(briefs(ids))
 
   /** 名前・メールで探す（共有・ゲストの候補）. */
   def search(q: String, limit: Int): IO[List[UserBrief]] = tx {

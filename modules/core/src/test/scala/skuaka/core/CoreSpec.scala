@@ -261,3 +261,66 @@ class ExpandSkipSpec extends munit.FunSuite {
     )
   }
 }
+
+/** 会議室・備品の予約の重なり. */
+class BookingSpec extends munit.FunSuite {
+
+  private val tokyo = ZoneId.of("Asia/Tokyo")
+  private def at(d: String, t: String, z: ZoneId) = LocalDateTime.parse(s"${d}T$t").atZone(z).toInstant
+  private def range(a: String, b: String) =
+    (LocalDate.parse(a).atStartOfDay(tokyo).toInstant, LocalDate.parse(b).atStartOfDay(tokyo).toInstant)
+
+  private def timed(d: String, a: String, b: String, rule: Option[Recurrence] = None, ex: Set[String] = Set.empty) =
+    Booking.Slot(Span.Timed(at(d, a, tokyo), at(d, b, tokyo)), tokyo, rule, ex)
+
+  test("予約の重なり: 時刻が重なれば重なる. 終わりと始まりが同じなら重ならない") {
+    val (f, t) = range("2027-01-01", "2027-02-01")
+    val a = timed("2027-01-05", "10:00", "11:00")
+    assertEquals(
+      Booking.firstOverlap(a, timed("2027-01-05", "10:30", "12:00"), f, t),
+      Some(at("2027-01-05", "10:00", tokyo) -> at("2027-01-05", "11:00", tokyo))
+    )
+    assertEquals(Booking.firstOverlap(a, timed("2027-01-05", "11:00", "12:00"), f, t), None)
+    assertEquals(Booking.firstOverlap(a, timed("2027-01-05", "09:00", "10:00"), f, t), None)
+    assertEquals(Booking.firstOverlap(a, timed("2027-01-06", "10:00", "11:00"), f, t), None)
+    // 終日の予定はその日の0時から翌日の0時
+    val allDay =
+      Booking.Slot(Span.AllDay(LocalDate.parse("2027-01-05"), LocalDate.parse("2027-01-05")), tokyo, None, Set.empty)
+    assert(Booking.firstOverlap(allDay, a, f, t).isDefined)
+    assert(Booking.firstOverlap(allDay, timed("2027-01-06", "00:00", "01:00"), f, t).isEmpty)
+  }
+
+  test("予約の重なり: 繰り返しは回に展開して比べる. 除いた回は重ならない") {
+    val (f, t) = range("2027-01-01", "2027-03-01")
+    val weekly = Recurrence.parse("FREQ=WEEKLY;BYDAY=TU")
+    // 2027-01-05 は火曜日. 毎週火曜の 10:00〜11:00 と、1月19日（火）の 10:30〜 は3回目で重なる
+    val a = timed("2027-01-05", "10:00", "11:00", weekly)
+    assertEquals(
+      Booking.firstOverlap(a, timed("2027-01-19", "10:30", "11:30"), f, t).map(_._1),
+      Some(at("2027-01-19", "10:00", tokyo))
+    )
+    assertEquals(Booking.firstOverlap(a, timed("2027-01-20", "10:30", "11:30"), f, t), None)
+    // その回を除けば重ならない
+    val skipped = timed("2027-01-05", "10:00", "11:00", weekly, Set(at("2027-01-19", "10:00", tokyo).toString))
+    assertEquals(Booking.firstOverlap(skipped, timed("2027-01-19", "10:30", "11:30"), f, t), None)
+    // 毎日 9:00〜9:30 と毎週火曜 9:15〜 は最初の火曜日で重なる
+    val daily = timed("2027-01-01", "09:00", "09:30", Recurrence.parse("FREQ=DAILY"))
+    assertEquals(
+      Booking.firstOverlap(daily, timed("2027-01-05", "09:15", "10:00", weekly), f, t).map(_._1),
+      Some(at("2027-01-05", "09:00", tokyo))
+    )
+  }
+
+  test("予約を確かめる期間: 過ぎた回は比べない. 終わりのない繰り返しは2年先まで. 全部が過ぎた予定は確かめない") {
+    val now = Instant.parse("2027-01-10T00:00:00Z")
+    val (f, t) = Booking.window(Instant.parse("2026-01-01T00:00:00Z"), None, now).get
+    assertEquals(f, now.minus(Duration.ofDays(1)))
+    assertEquals(t, f.plus(Duration.ofDays(Booking.HorizonDays)))
+    assertEquals(
+      Booking.window(Instant.parse("2026-01-01T00:00:00Z"), Some(Instant.parse("2026-01-02T00:00:00Z")), now),
+      None
+    )
+    val later = Instant.parse("2027-02-01T00:00:00Z")
+    assertEquals(Booking.window(later, Some(later.plusSeconds(3600)), now), Some(later -> later.plusSeconds(3600)))
+  }
+}

@@ -9,7 +9,7 @@ import skuaka.core.ErrorCode
 import skuaka.db.*
 import skuaka.shared.*
 
-/** アプリのルートをまとめる（REST API・iCalendar の配信・MCP・プッシュ通知の購読・兄弟のサービスへの認可（OAuth）・兄弟のサービスとの連携・カレンダーの通知先）. MCP は REST API をトークンで内部から呼ぶ. */
+/** アプリのルートをまとめる（REST API（会議室・備品の予約を含む）・iCalendar の配信・MCP・プッシュ通知の購読・兄弟のサービスへの認可（OAuth）・兄弟のサービスとの連携・カレンダーの通知先）. MCP は REST API をトークンで内部から呼ぶ. */
 object ApiRoutes {
   def apply(oidc: Option[sbirds.auth.OidcClient],
             users: UserStore,
@@ -23,11 +23,13 @@ object ApiRoutes {
             oauth: Option[OAuthStore] = None,
             importer: Option[CalendarImporter] = None,
             stui: Option[sbirds.links.StuiClient] = None,
-            hooks: Option[HookService] = None): HttpRoutes[IO] = {
+            hooks: Option[HookService] = None,
+            resources: ResourceStore): HttpRoutes[IO] = {
     val calendarRoutes = new CalendarRoutes(calendars, events, users, sess, cfg, importer)
     val rest = new AuthRoutes(oidc, users, calendars, sess, cfg, skaka.map(_.cfg.url)).routes <+>
       calendarRoutes.routes <+>
-      new EventRoutes(events, calendars, users, sess, skaka, notifier, hooks).routes <+>
+      new EventRoutes(events, calendars, users, resources, sess, skaka, notifier, hooks).routes <+>
+      new ResourceRoutes(resources, events, users, sess).routes <+>
       new LinkRoutes(skaka.map(_.link).toList ++ stui.map(_.link), sess, cfg).routes <+>
       hooks.fold(HttpRoutes.empty[IO])(new HookRoutes(_, stui, calendars, users, sess).routes) <+>
       oauth.fold(HttpRoutes.empty[IO])(new OAuthRoutes(_, sess, cfg).routes) <+>

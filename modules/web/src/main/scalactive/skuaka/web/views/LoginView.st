@@ -7,7 +7,7 @@ import scala.scalajs.concurrent.JSExecutionContext.Implicits.queue
 import scala.util.{Failure, Success}
 
 // ログイン. 本番は OIDC の IdP へ. 開発用のログイン（DEV_LOGIN=true で IdP がないとき）は名前を入れるだけ.
-case class State(name: RV[String] = RV(""), email: RV[String] = RV(""), error: RV[String] = RV(""))
+case class State(name: RV[String] = RV(""), email: RV[String] = RV(""), admin: RV[Boolean] = RV(false), error: RV[String] = RV(""))
 
 def initState() = State()
 
@@ -16,7 +16,7 @@ def returnTo(): String = SafePath.of(param("returnTo"))
 def loggedOut: Boolean = param("loggedOut").isDefined
 
 def login(s: State): Unit =
-  Api.devLogin(s.name.v.trim, s.email.v.trim, returnTo()).onComplete {
+  Api.devLogin(s.name.v.trim, s.email.v.trim, returnTo(), s.admin.v).onComplete {
     case Success(_) => dom.window.location.href = returnTo()
     case Failure(e) => s.error := e.getMessage
   }
@@ -42,6 +42,7 @@ def mounted(): Unit = pageTitle("ログイン")
         <p class="muted small">開発用のログインです（IdP を設定していない環境だけで使えます）。</p>
         <label class="field"><span>名前</span><input type="text" v-model="s.name" placeholder="山田 太郎" v-focus></label>
         <label class="field"><span>メールアドレス（任意. 共有・招待の相手を探すのに使います）</span><input type="email" v-model="s.email"></label>
+        <label class="row small check"><input type="checkbox" v-model="s.admin"> 管理者としてログイン（会議室・備品を登録できる）</label>
         <p v-if="s.error.mapC(_.nonEmpty)" class="error">{{ s.error }}</p>
         <p><button type="submit" class="primary">ログイン</button></p>
       </form>
@@ -53,5 +54,6 @@ def mounted(): Unit = pageTitle("ログイン")
 .login { max-width: 420px; margin: 8vh auto 0; padding: 1.8rem; text-align: center; }
 .login form { text-align: left; }
 .logo { display: block; margin: 0 auto .4rem; width: auto; max-width: 100%; }
+.check { gap: .4rem; margin: .2rem 0 .6rem; }
 .big { font-size: 1rem; padding: .6rem 2.4rem; border-radius: 999px; }
 </style>

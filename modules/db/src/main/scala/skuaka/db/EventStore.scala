@@ -31,12 +31,25 @@ object VisibleEvent {
   }
 }
 
-/** 予定・ゲスト. */
-final class EventStore(xa: Transactor[IO]) extends TxStore(xa) {
+/** 予定の列と期間の条件（会議室・備品の予約でも使う）. */
+object EventStore {
 
-  private val cols =
+  /** EventRow の列（別名 e）. */
+  val cols: Fragment =
     fr"""e.id, e.calendar_id, e.organizer_id, e.title, e.description, e.location, e.all_day, e.start_at, e.end_at,
                           e.start_date, e.end_date, e.timezone, e.color, e.rrule, e.exdates, e.reminders, e.version, e.updated_at"""
+
+  /** [from, to) に重なりうる予定（別名 a. 繰り返しの展開は呼び出し側で行う. 終日の予定のタイムゾーンの差のため1日広く取る）. */
+  def overlaps(a: String, from: Instant, to: Instant): Fragment =
+    Fragment.const(s"$a.range_start <") ++ fr"${to.plusSeconds(86400)} and (" ++
+      Fragment.const(s"$a.range_end is null or $a.range_end >") ++
+      fr"${from.minusSeconds(86400)})"
+}
+
+/** 予定・ゲスト・会議室・備品の予約. */
+final class EventStore(xa: Transactor[IO]) extends TxStore(xa) {
+
+  import EventStore.{cols, overlaps}
 
   /**
    * 自分に見える予定（カレンダーのメンバーか、ゲスト）のうち cond（別名 x）に合うもの.
@@ -62,12 +75,6 @@ final class EventStore(xa: Transactor[IO]) extends TxStore(xa) {
       .query[(EventRow, Option[String], Option[String], Int)].map(VisibleEvent.of).to[List]
   }
 
-  /** [from, to) に重なりうる予定（別名 a. 繰り返しの展開は呼び出し側で行う. 終日の予定のタイムゾーンの差のため1日広く取る）. */
-  private def overlaps(a: String, from: Instant, to: Instant): Fragment =
-    Fragment.const(s"$a.range_start <") ++ fr"${to.plusSeconds(86400)} and (" ++
-      Fragment.const(s"$a.range_end is null or $a.range_end >") ++
-      fr"${from.minusSeconds(86400)})"
-
   def window(uid: UUID, from: Instant, to: Instant): IO[List[VisibleEvent]] = tx(visible(uid, overlaps("x", from, to)))
 
   /** 1つのカレンダーの [from, to) に重なりうる予定（公開リンクで見るとき）. */
@@ -75,6 +82,10 @@ final class EventStore(xa: Transactor[IO]) extends TxStore(xa) {
     fr"from event e where e.calendar_id = $calendarId and" ++ overlaps("e", from, to)).query[EventRow].to[List])
 
   def visibleOne(uid: UUID, id: UUID): IO[Option[VisibleEvent]] = tx(visible(uid, fr"x.id = $id").map(_.headOption))
+
+  /** ids のうち自分に見える予定. */
+  def visibleMany(uid: UUID, ids: List[UUID]): IO[List[VisibleEvent]] =
+    if ids.isEmpty then IO.pure(Nil) else tx(visible(uid, fr"x.id = any(${ids.distinct.toArray})"))
 
   /** タイトル・場所・説明で探す（新しい順）. */
   def search(uid: UUID, q: String, limit: Int): IO[List[VisibleEvent]] = tx {
@@ -114,15 +125,27 @@ final class EventStore(xa: Transactor[IO]) extends TxStore(xa) {
                select $id, u.id from app_user u where u.id = any($us) on conflict do nothing""".update.run.void)
   }
 
-  def create(r: EventRow, attendees: List[UUID]): IO[Unit] = tx(createC(r, attendees))
+  /**
+   * 作る. resources は押さえる会議室・備品. 予約がほかの予定と重なれば BookingConflictError で失敗し、何も書かない
+   * （以下の update・split も同じ. 書いた後に、押さえたものを行のロックで順に確かめるので、同時に保存しても二重に予約できない）.
+   */
+  def create(r: EventRow, attendees: List[UUID], resources: List[UUID] = Nil): IO[Unit] =
+    tx(createC(r, attendees) *> ResourceSql.book(r, Some(resources)))
 
-  /** 変更する（version が違えば false. 別の人が先に変えた）. */
-  def update(r: EventRow, attendees: Option[List[UUID]], expectedVersion: Option[Int]): IO[Boolean] =
-    tx(updateC(r, attendees, expectedVersion))
+  /**
+   * 変更する（version が違えば false. 別の人が先に変えた）. resources を省くと、押さえたものは今のまま（日時が変われば確かめ直す）.
+   * recheck でなければ予約を確かめない（場所だけを書き足す・繰り返しを切って回を減らすときなど、重なりが増えない変更）.
+   */
+  def update(r: EventRow,
+             attendees: Option[List[UUID]],
+             expectedVersion: Option[Int],
+             resources: Option[List[UUID]] = None,
+             recheck: Boolean = true): IO[Boolean] =
+    tx(updateC(r, attendees, expectedVersion).flatTap(ok => ResourceSql.book(r, resources).whenA(ok && recheck)))
 
   /** 繰り返しを切った元の予定を書き、切ったところからの新しい予定を作る（1つのトランザクションで）. */
-  def split(cut: EventRow, next: EventRow, attendees: List[UUID]): IO[Unit] =
-    tx(updateC(cut, None, None) *> createC(next, attendees))
+  def split(cut: EventRow, next: EventRow, attendees: List[UUID], resources: List[UUID] = Nil): IO[Unit] =
+    tx(updateC(cut, None, None) *> createC(next, attendees) *> ResourceSql.book(next, Some(resources)))
 
   private def createC(r: EventRow, attendees: List[UUID]): ConnectionIO[Unit] = {
     val (rs, re) = rangeOf(r)
