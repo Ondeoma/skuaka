@@ -49,6 +49,7 @@ def search(s: State): Unit = if (s.q.v.trim.nonEmpty) Router.go("/search?q=" + A
 def logout(): Unit = Toasts.report(Api.logout())(url => dom.window.location.href = url)
 
 def onCalendar = Router.href.mapC(h => new dom.URL(h).pathname == "/")
+def onResources = Router.href.mapC(h => new dom.URL(h).pathname == "/resources")
 def loggedIn = Store.me.mapC(_.isDefined)
 /** カレンダーを見ている（ログインしたか、公開リンク）. 会議室・備品の表は自分で日付を動かす. */
 def browsing = computed((Store.me.v.isDefined || Store.guest.v.isDefined) && new dom.URL(Router.href.v).pathname != "/resources")
@@ -77,6 +78,7 @@ def loadingClass = Store.loading.mapC(l => if (l) "progress on" else "progress")
       <button class="ghost round" title="次（j）" @click="Store.step(1)">›</button>
       <h1 class="title">{{ Store.title }}</h1>
     </template>
+    <button v-if="onResources" class="back" title="カレンダーに戻る" @click="Store.goHome()">‹ カレンダーに戻る</button>
     <div class="spacer"></div>
     <form v-if="loggedIn" class="search hide-sp" @submit.prevent="search(s)">
       <input ref="Keys.search" type="search" v-model="s.q" placeholder="予定を検索（/）">
@@ -130,6 +132,7 @@ def loadingClass = Store.loading.mapC(l => if (l) "progress on" else "progress")
 .brand img { display: block; width: auto; max-width: 140px; }
 .icon { font-size: 1.2rem; padding: .3rem .55rem; }
 .today { border-radius: 999px; padding: .35rem 1rem; }
+.back { border-radius: 999px; padding: .35rem 1rem; white-space: nowrap; }
 .round { font-size: 1.4rem; line-height: 1; padding: .1rem .55rem; border-radius: 999px; }
 .title { font-size: 1.3rem; font-weight: 500; margin: 0 0 0 .4rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .spacer { flex: 1; }

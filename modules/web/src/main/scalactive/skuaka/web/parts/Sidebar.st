@@ -23,6 +23,13 @@ def subTip(c: CalendarDto): String =
   c.subscription.fold("")(x => "iCalendar の URL を購読（読み取りだけ）" + x.error.fold("")(e => s"\n読めませんでした: $e"))
 def subMark(c: CalendarDto): String = c.subscription.fold("")(x => if (x.error.isDefined) "⚠" else "⟳")
 
+/** いま見ている画面（カレンダーか、会議室・備品の予約か）を目立たせる. */
+def pageClass(p: String) = Router.href.mapC { h =>
+  val path = new org.scalajs.dom.URL(h).pathname
+  val on = if (p == "res") path == "/resources" else path == "/"
+  if (on) "page on" else "page"
+}
+
 def create(): Unit = {
   if (org.scalajs.dom.window.innerWidth < 720) Store.sidebar := false
   Store.create(Store.date.v)
@@ -33,7 +40,10 @@ def create(): Unit = {
   <div class="sb">
     <button class="create" @click="create()"><span class="plus">＋</span> 作成</button>
     <MiniMonth />
-    <RouterLink to="/resources" class="reslink"><span class="ri">🏢</span> 会議室・備品の予約</RouterLink>
+    <nav class="pages">
+      <a href="#" :class='pageClass("cal")' @click.prevent="Store.goHome()"><span class="ri">📅</span> カレンダー</a>
+      <RouterLink to="/resources" :class='pageClass("res")'><span class="ri">🏢</span> 会議室・備品の予約</RouterLink>
+    </nav>
     <div class="group">
       <div class="gh"><span>マイカレンダー</span><button class="ghost small" title="カレンダーを追加（新しいカレンダー・URL で購読・ファイルから取り込む）" @click="Store.addCalendar := true">＋</button></div>
       <div v-for="c in mine" :key="c.id" class="cal">
@@ -61,9 +71,11 @@ def create(): Unit = {
 .create:hover { box-shadow: 0 2px 6px rgba(0,0,0,.22), 0 4px 14px rgba(0,0,0,.12); background: var(--hover); }
 .plus { font-size: 1.4rem; color: var(--accent); line-height: 1; }
 .group { margin-top: 1rem; }
-.reslink { display: flex; align-items: center; gap: .5rem; margin-top: .8rem; padding: .45rem .6rem; border-radius: 8px; color: var(--fg); font-size: .88rem;
+.pages { display: flex; flex-direction: column; align-items: stretch; align-self: stretch; gap: 2px; margin-top: .8rem; }
+.page { display: flex; align-items: center; justify-content: flex-start; gap: .5rem; box-sizing: border-box; width: 100%; padding: .45rem .6rem; border-radius: 8px; color: var(--fg); font-size: .88rem;
   font-weight: 600; text-decoration: none; }
-.reslink:hover { background: var(--hover); }
+.page:hover { background: var(--hover); }
+.page.on { background: rgba(26, 115, 232, .16); color: #8ab4f8; }
 .gh { display: flex; align-items: center; justify-content: space-between; font-size: .85rem; font-weight: 600; padding: .2rem .4rem; }
 .cal { display: flex; align-items: center; border-radius: 6px; padding: 0 .2rem; }
 .cal:hover { background: var(--hover); }

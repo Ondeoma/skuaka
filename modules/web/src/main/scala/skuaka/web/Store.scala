@@ -243,10 +243,12 @@ object Store {
     calendars.v.filter(_.writable).sortBy(c => (!c.primary, c.role != CalRole.Owner, c.name))
 
   /** 予定の最初の日と最後の日（画面のタイムゾーンで. 0時ちょうどに終わる予定は前の日まで）. */
-  def firstDay(o: OccurrenceDto): String = if (o.allDay) o.start else Cal.dateOf(o.start)
-  def lastDay(o: OccurrenceDto): String =
-    if (o.allDay) o.end
-    else { val e = Cal.dateOf(o.end); if (Cal.minutesOf(o.end) == 0 && o.end > o.start) Cal.addDays(e, -1) else e }
+  def firstDay(o: OccurrenceDto): String = firstDay(o.allDay, o.start)
+  def lastDay(o: OccurrenceDto): String = lastDay(o.allDay, o.start, o.end)
+  def firstDay(allDay: Boolean, start: String): String = if (allDay) start else Cal.dateOf(start)
+  def lastDay(allDay: Boolean, start: String, end: String): String =
+    if (allDay) end
+    else { val e = Cal.dateOf(end); if (Cal.minutesOf(end) == 0 && end > start) Cal.addDays(e, -1) else e }
 
   /** その日にかかる予定か. */
   def onDay(o: OccurrenceDto, d: String): Boolean = firstDay(o) <= d && lastDay(o) >= d
