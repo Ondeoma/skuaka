@@ -125,7 +125,7 @@ Docker: `scripts/dist.sh` のあと `docker build -f deploy/docker/app.Dockerfil
 | `VAPID_SUBJECT` | プッシュ通知（PWA）の連絡先（`mailto:…` か `https://…`。省略すると `PUBLIC_URL`）。VAPID の鍵は初回の起動で作って DB に保存する |
 | `ICS_SYNC_MINUTES` | iCalendar の URL の購読を読み直す間隔（分. 既定 60、5以上） |
 | `ICS_ALLOW_PRIVATE_URLS` | `true` なら、購読の URL に内部のアドレス（localhost・社内のネットワーク）も許す（開発用. 本番では使わない） |
-| `DEV_LOGIN` | 開発用のログインを有効にする（OIDC を設定せず、`PUBLIC_URL` が localhost の場合のみ。本番では使えない） |
+| `DEV_LOGIN` | `true` で開発用のログイン（名前だけ。OIDC を設定しないときだけ）。`PUBLIC_URL` が手元（`localhost`・`127.0.0.1`・`[::1]`・`*.localhost`）か、sweka のプレビュー（`DEPLOY_ENV=preview`）のときだけ使える（それ以外では起動しない） |
 
 ### OIDC の IdP の設定
 

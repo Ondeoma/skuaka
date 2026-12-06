@@ -7,4 +7,5 @@ preview:
   postgres: true
   env:
     DEV_LOGIN: "true"
+    ADMIN_GROUPS: "skuaka-admins"
     APP_SECRET: "${random}"
