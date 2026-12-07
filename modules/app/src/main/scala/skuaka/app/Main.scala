@@ -47,7 +47,7 @@ object Main extends IOApp.Simple {
   def run: IO[Unit] =
     for {
       cfg <- Config.load
-      n <- migrateWithRetry(cfg)
+      n <- Database.migrateWithRetry(cfg.db, notReady = ErrorCode.DatabaseNotReady)
       _ <- sbirds.observe.Log.println(s"[skuaka] database migrated ($n migration(s) applied)")
       _ <- (for {
         _ <- Telemetry.resource("skuaka", version, runtime)
@@ -101,7 +101,8 @@ object Main extends IOApp.Simple {
         icsHttp <- NetGuard.client(icsPolicy, timeout = 30.seconds).map(HttpClientTelemetry(_))
         importer = new CalendarImporter(icsHttp, calendars, events, users, icsPolicy, cfg.icsSyncMinutes.minutes)
         _ <- importer.loop.background
-        _ <- purgeLoop(users, events).background
+        // 定期処理を複数台のうち1ノードだけで動かすリース（ノードの名前は NODE_ID か、ホスト名と乱数）
+        _ <- purgeLoop(users, events, new JobLock(xa, sbirds.http.Env.nodeId)).background
         _ <- notifier.reminderLoop.background
         web <- Resource.eval(cfg.staticDir.traverse(spa(_, sess.appNames)))
         all = ApiRoutes(
@@ -137,15 +138,6 @@ object Main extends IOApp.Simple {
       } yield ()).useForever
     } yield ()
 
-  /** DB が使えるまで待ってからマイグレーションする. */
-  private def migrateWithRetry(cfg: AppConfig, attempt: Int = 1): IO[Int] =
-    Database.migrate(cfg.db).handleErrorWith { e =>
-      if attempt >= 60 then IO.raiseError(e)
-      else
-        sbirds.observe.Log.report(ErrorCode.DatabaseNotReady, s"${e.getMessage.take(120)}; retry $attempt/60") *>
-          IO.sleep(2.seconds) *> migrateWithRetry(cfg, attempt + 1)
-    }
-
   /** DB から定期的に読むメトリクス（skorimako のダッシュボード・アラート用）. */
   private def gauges(xa: doobie.Transactor[IO]): Resource[IO, Unit] = {
     def q(sqlText: doobie.Fragment): IO[Long] = sqlText.query[Long].unique.transact(xa)
@@ -177,11 +169,11 @@ object Main extends IOApp.Simple {
     }
   }
 
-  /** 期限の切れたセッション・ログイン途中の状態・古いリマインダーの送信の記録を消す（1時間ごと）. */
-  private def purgeLoop(users: UserStore, events: EventStore): IO[Unit] =
-    Periodic.run(1.minute, 1.hour, ErrorCode.PurgeFailed)(
-      IO.realTimeInstant.flatMap(users.purgeExpired) *> events.purgeReminders
-    ).void
+  /** 期限の切れたセッション・ログイン途中の状態・古いリマインダーの送信の記録を消す（1時間ごと. 複数台の構成では1ノードだけが動く）. */
+  private def purgeLoop(users: UserStore, events: EventStore, lock: JobLock): IO[Unit] =
+    Periodic.run(1.minute, 1.hour, ErrorCode.PurgeFailed)(lock.exclusive("purge", 50.minutes)(
+      (IO.realTimeInstant.flatMap(users.purgeExpired) *> events.purgeReminders).void
+    )).void
 
   // IdP が http（開発環境など）のときは、そのアイコンの画像も許す（https の画像はもとから許している）
   private val idpImg: String = sys.env.get("OIDC_ISSUER").flatMap(u => scala.util.Try(java.net.URI.create(u)).toOption)
