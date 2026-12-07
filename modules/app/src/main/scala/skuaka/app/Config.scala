@@ -22,6 +22,8 @@ object Config {
       dbPass <- required("DATABASE_PASSWORD")
       pub <- required("PUBLIC_URL").map(_.stripSuffix("/"))
       devLogin <- devLogin(pub)
+      // 待ち受けるアドレス（BIND_HOST. 既定 0.0.0.0. 開発用のログインのときは 127.0.0.1）
+      bind <- bindHost(devLogin)
       oidc <- (opt("OIDC_ISSUER"), opt("OIDC_CLIENT_ID"), opt("OIDC_CLIENT_SECRET")) match {
         case (Some(i), Some(c), Some(s)) =>
           Right(Some(OidcConfig(
@@ -57,6 +59,7 @@ object Config {
       clients <- sbirds.oauth.OAuthClient.fromEnv()
     } yield AppConfig(
       port = int("HTTP_PORT").getOrElse(8080),
+      bindHost = bind,
       db = DbConfig(dbUrl, dbUser, dbPass, int("DATABASE_POOL_SIZE").getOrElse(10)),
       oidc = oidc,
       api = ApiConfig(

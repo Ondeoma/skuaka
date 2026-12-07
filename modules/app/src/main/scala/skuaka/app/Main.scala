@@ -21,6 +21,7 @@ import skuaka.core.ErrorCode
 import scala.concurrent.duration.*
 
 final case class AppConfig(port: Int,
+                           bindHost: com.comcast.ip4s.Host,
                            db: DbConfig,
                            oidc: Option[OidcConfig],
                            api: ApiConfig,
@@ -130,7 +131,7 @@ object Main extends IOApp.Simple {
           List("/api", "/auth", "/ics", "/mcp", "/oauth")
         )
         _ <- EmberServerBuilder.default[IO]
-          .withHost(ipv4"0.0.0.0")
+          .withHost(cfg.bindHost)
           .withPort(Port.fromInt(cfg.port).getOrElse(port"8080"))
           .withShutdownTimeout(5.seconds)
           .withHttpApp(httpApp)

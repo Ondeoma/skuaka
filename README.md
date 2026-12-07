@@ -110,6 +110,7 @@ Docker: `scripts/dist.sh` のあと `docker build -f deploy/docker/app.Dockerfil
 | `ADMIN_GROUPS` | 管理者のグループ（カンマ区切り。`OIDC_GROUPS_CLAIM` のクレームで判定し、ログインのたびに決め直す）。管理者は会議室・備品を登録・変更できる。未設定なら管理者はいない |
 | `SESSION_DAYS` | ログインの有効日数（既定 14） |
 | `HTTP_PORT` | 待ち受けるポート（既定 8080） |
+| `BIND_HOST` | 待ち受けるアドレス（既定 `0.0.0.0`。`DEV_LOGIN` のときは既定 `127.0.0.1`） |
 | `RATE_LIMIT_AUTH` / `RATE_LIMIT_PUBLIC` | IP ごとの1分あたりの回数の上限。ログインと OAuth の認可の画面（`/auth/…`・`/oauth/authorize`、既定 20）と、OAuth のトークンの発行・失効（`/oauth/token`・`/oauth/revoke`）・公開リンク（`/api/public/…`・`/ics/…`）（既定 120）。0 で制限しない。超えたら 429 |
 | `TRUSTED_PROXIES` | リバースプロキシの IP か CIDR（カンマ区切り）。そこから来た要求だけ `X-Forwarded-For` から利用者の IP を読む。未設定なら直接つないできた相手の IP で数える |
 | `STATIC_DIR` | ビルド済みの画面（`dist/static`） |
