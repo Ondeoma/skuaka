@@ -225,7 +225,8 @@ class FlowSpec extends munit.CatsEffectSuite {
         importer = Some(importer),
         stui = Some(stui),
         hooks = Some(hookService),
-        resources = new ResourceStore(xa)
+        resources = new ResourceStore(xa),
+        idp = sbirds.auth.IdpDirectory.none
       ).orNotFound
       (idp.routes.orNotFound, app, xa)
     }
@@ -286,6 +287,21 @@ class FlowSpec extends munit.CatsEffectSuite {
       _ = assert(url.startsWith(s"$issuer/logout?") && url.contains("id_token_hint="), url)
       gone <- call(t, Method.GET, "/api/me")
       _ = assertEquals(gone.status, Status.Unauthorized)
+    } yield ()
+  }
+
+  test("IdP の利用者を先に登録すると共有の候補に出て、ログインしたときに同じ利用者になる") {
+    val (_, _, xa) = fixture()
+    val users = new UserStore(xa)
+    val sub = s"test:${UUID.randomUUID()}"
+    val name = s"先に登録${UUID.randomUUID().toString.take(8)}"
+    for {
+      _ <- users.preRegister(sub, name, Some("pre@example.com"))
+      _ <- users.preRegister(sub, "別の名前", None) // すでにあれば何もしない
+      found <- users.search(name, 20)
+      _ = assertEquals(found.map(_.name), List(name))
+      u <- users.upsert(sub, name, Some("pre@example.com"), None)
+      _ = assertEquals(u.id, found.head.id)
     } yield ()
   }
 

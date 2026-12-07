@@ -9,7 +9,7 @@ import org.http4s.*
 import org.http4s.ember.client.EmberClientBuilder
 import org.http4s.ember.server.EmberServerBuilder
 import skuaka.api.*
-import sbirds.auth.{OidcClient, OidcConfig}
+import sbirds.auth.{IdpDirectory, OidcClient, OidcConfig}
 import skuaka.db.*
 import sbirds.observe.{HttpClientTelemetry, HttpTelemetry, Metrics, RumRoutes, Telemetry}
 import sbirds.push.{PushService, PushStore}
@@ -119,7 +119,8 @@ object Main extends IOApp.Simple {
           Some(importer),
           stui,
           Some(hooks),
-          new ResourceStore(xa)
+          new ResourceStore(xa),
+          new IdpDirectory(http, cfg.oidc)
         ) <+>
           SecurityHeaders(ApiRoutes.headers(cfg.api))(
             Health.routes(Database.ping(xa)) <+> RumRoutes.routes <+> web.getOrElse(HttpRoutes.empty[IO])

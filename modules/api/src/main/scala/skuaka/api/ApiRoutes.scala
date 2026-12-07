@@ -24,9 +24,10 @@ object ApiRoutes {
             importer: Option[CalendarImporter] = None,
             stui: Option[sbirds.links.StuiClient] = None,
             hooks: Option[HookService] = None,
-            resources: ResourceStore): HttpRoutes[IO] = {
-    val calendarRoutes = new CalendarRoutes(calendars, events, users, sess, cfg, importer)
-    val rest = new AuthRoutes(oidc, users, calendars, sess, cfg, skaka.map(_.cfg.url)).routes <+>
+            resources: ResourceStore,
+            idp: sbirds.auth.IdpDirectory): HttpRoutes[IO] = {
+    val calendarRoutes = new CalendarRoutes(calendars, events, users, sess, cfg, idp, importer)
+    val rest = new AuthRoutes(oidc, users, calendars, sess, cfg, idp, skaka.map(_.cfg.url)).routes <+>
       calendarRoutes.routes <+>
       new EventRoutes(events, calendars, users, resources, sess, skaka, notifier, hooks).routes <+>
       new ResourceRoutes(resources, events, users, sess).routes <+>

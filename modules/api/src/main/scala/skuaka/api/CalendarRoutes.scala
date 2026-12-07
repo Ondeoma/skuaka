@@ -4,7 +4,7 @@ import cats.effect.*
 import cats.syntax.all.*
 import org.http4s.*
 import org.http4s.circe.CirceEntityCodec.*
-import sbirds.auth.Crypto
+import sbirds.auth.{Crypto, IdpDirectory}
 import sbirds.http.Errors
 import sbirds.shared.AppError
 import skuaka.core.{ErrorCode, Ics, IcsEvent, Time}
@@ -20,6 +20,7 @@ final class CalendarRoutes(calendars: CalendarStore,
                            users: UserStore,
                            val sessions: SessionAuth,
                            cfg: ApiConfig,
+                           idp: IdpDirectory,
                            importer: Option[CalendarImporter] = None) extends RouteSupport {
 
   /**
@@ -138,12 +139,20 @@ final class CalendarRoutes(calendars: CalendarStore,
         body[MemberReq](req) { m =>
           if !Set(CalRole.View, CalRole.Edit).contains(m.role) then err(ErrorCode.ShareRoleInvalid)
           else
-            users.resolve(m.user).flatMap {
+            resolve(m.user).flatMap {
               case None => err(ErrorCode.ShareUserNotFound)
               case Some(t) if t.id == u.id => err(ErrorCode.ShareWithSelf)
               case Some(t) => calendars.setMember(id, t.id, m.role) *> calendars.members(id).flatMap(Ok(_))
             }
         }
+    }
+
+  /** 共有の相手を決める. メールアドレスで見つからなければ、まだログインしたことのない IdP の利用者を先に登録してから探し直す. */
+  private def resolve(s: String): IO[Option[User]] =
+    users.resolve(s).flatMap {
+      case None if s.contains('@') =>
+        idp.preload(s.trim)(u => users.preRegister(u.sub, u.name, u.email)) *> users.resolve(s)
+      case found => IO.pure(found)
     }
 
   private def deleteCalendarMember(req: Request[IO], id: UUID, uid: UUID): IO[Response[IO]] =

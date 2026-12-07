@@ -6,7 +6,7 @@ import io.circe.Json
 import io.circe.syntax.*
 import org.http4s.*
 import org.http4s.circe.CirceEntityCodec.*
-import sbirds.auth.{Crypto, LoginResult, OidcClient}
+import sbirds.auth.{Crypto, IdpDirectory, LoginResult, OidcClient}
 import sbirds.http.OidcLoginFlow
 import skuaka.auth.ApiKeys
 import skuaka.db.*
@@ -22,6 +22,7 @@ final class AuthRoutes(oidc: Option[OidcClient],
                        calendars: CalendarStore,
                        val sessions: SessionAuth,
                        cfg: ApiConfig,
+                       idp: IdpDirectory,
                        skakaUrl: Option[String] = None)
   extends RouteSupport {
 
@@ -182,7 +183,11 @@ final class AuthRoutes(oidc: Option[OidcClient],
     }
 
   private def getUsers(req: Request[IO]): IO[Response[IO]] =
-    authed(req)(_ => users.search(param(req, "q").getOrElse(""), 20).flatMap(Ok(_)))
+    authed(req) { _ =>
+      val q = param(req, "q").getOrElse("")
+      // IdP にいて、まだ skuaka にログインしたことのない人も候補に出す（先に登録して、ほかの利用者と同じに扱う）
+      idp.preload(q)(u => users.preRegister(u.sub, u.name, u.email)) *> users.search(q, 20).flatMap(Ok(_))
+    }
 
   // ------------------------------------------------------------ API トークン（画面からだけ管理できる）
   private def getTokens(req: Request[IO]): IO[Response[IO]] =
