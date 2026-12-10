@@ -80,6 +80,11 @@ final class UserStore(xa: Transactor[IO]) extends TxStore(xa) {
   def findC(id: UUID)
     : ConnectionIO[Option[User]] = (fr"select" ++ cols ++ fr"from app_user where id = $id").query[User].option
 
+  /** ids の利用者（無効にした人も含む. 見つからない ID は除く）. */
+  def findMany(ids: List[UUID]): IO[List[User]] =
+    if ids.isEmpty then IO.pure(Nil)
+    else tx((fr"select" ++ cols ++ fr"from app_user where id = any(${ids.distinct.toArray})").query[User].to[List])
+
   def briefs(ids: List[UUID]): ConnectionIO[Map[UUID, UserBrief]] =
     if ids.isEmpty then Map.empty[UUID, UserBrief].pure[ConnectionIO]
     else
@@ -97,11 +102,11 @@ final class UserStore(xa: Transactor[IO]) extends TxStore(xa) {
       .query[User].to[List].map(_.map(_.brief))
   }
 
-  /** メールアドレス・ID で1人を決める（共有の相手の指定）. */
+  /** メールアドレス・ID で1人を決める（共有の相手の指定. 無効にした人は除く）. */
   def resolve(s: String): IO[Option[User]] = tx {
     val t = s.trim
     scala.util.Try(UUID.fromString(t)).toOption match {
-      case Some(id) => findC(id)
+      case Some(id) => findC(id).map(_.filterNot(_.disabled))
       case None => (fr"select" ++ cols ++
           fr"from app_user where not disabled and lower(email) = lower($t) order by last_login_at desc nulls last limit 1")
           .query[User].option
@@ -195,16 +200,51 @@ final class UserStore(xa: Transactor[IO]) extends TxStore(xa) {
     )
   )
 
-  /** 有効なトークンの持ち主とスコープ. 最後に使った日時は1分に1回だけ書く. */
-  def findToken(hash: Array[Byte], now: Instant): IO[Option[(User, UUID, String)]] = tx(
-    sql"""select id, user_id, scope from api_token
-          where token_hash = $hash and revoked_at is null and (expires_at is null or expires_at > $now)"""
+  /**
+   * 有効なトークンの持ち主とスコープ. 最後に使った日時は1分に1回だけ書く.
+   * loginWithin があれば、持ち主がその間に IdP からログインしていなければ使えない
+   * （IdP で外された人のトークン・連携が、いつまでも使えないように. 期限のないトークンも含む）.
+   */
+  def findToken(hash: Array[Byte],
+                now: Instant,
+                loginWithin: Option[java.time.Duration] = None): IO[Option[(User, UUID, String)]] = tx(
+    (fr"""select t.id, t.user_id, t.scope from api_token t join app_user u on u.id = t.user_id
+          where t.token_hash = $hash and t.revoked_at is null and (t.expires_at is null or t.expires_at > $now)""" ++
+      loginWithin.fold(Fragment.empty)(d => fr"and u.last_login_at > ${now.minus(d)}"))
       .query[(UUID, UUID, String)].option.flatMap {
         case None => none[(User, UUID, String)].pure[ConnectionIO]
         case Some((id, uid, scope)) =>
           sql"update api_token set last_used_at = $now where id = $id and (last_used_at is null or last_used_at < $now - interval '1 minute')".update.run *>
             findC(uid).map(_.filterNot(_.disabled).map(u => (u, id, scope)))
       }
+  )
+
+  // ---------------------------------------------------------------- 利用者の管理（管理者）
+
+  /** 利用者の一覧（名前・メールで絞る. 無効にした人も含む. id で1人に絞れる）. */
+  def adminList(q: String, limit: Int, id: Option[UUID] = None): IO[List[AdminUserDto]] = tx {
+    val like = Sql.like(q)
+    (fr"""select id, name, email, is_admin, disabled, last_login_at from app_user
+          where (name ilike $like or email ilike $like)""" ++ id.fold(Fragment.empty)(i => fr"and id = $i") ++
+      fr"order by disabled, name limit $limit")
+      .query[(UUID, String, Option[String], Boolean, Boolean, Option[Instant])].map((i, n, e, a, d, l) =>
+        AdminUserDto(i, n, e, a, d, l.map(_.toString))
+      ).to[List]
+  }
+
+  /**
+   * 利用者を無効にする・戻す. 無効にするときは、ログインのセッション・API トークン（連携のトークンを含む）・プッシュ通知の端末を消し、
+   * その人が設定した通知先を止める（戻しても、消したものは戻らない. ログインし直してもらう）. 見つからなければ false.
+   */
+  def setDisabled(id: UUID, disabled: Boolean): IO[Boolean] = tx(
+    sql"update app_user set disabled = $disabled where id = $id".update.run.flatMap { n =>
+      if n == 0 || !disabled then (n > 0).pure[ConnectionIO]
+      else
+        (sql"delete from session where user_id = $id".update.run *>
+          sql"update api_token set revoked_at = now() where user_id = $id and revoked_at is null".update.run *>
+          sql"delete from push_subscription where user_id = $id".update.run *>
+          HookStore.disableFor(id, None)).as(true)
+    }
   )
 
   // ---------------------------------------------------------------- ログイン途中の状態（OIDC）

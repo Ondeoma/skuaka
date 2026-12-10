@@ -8,7 +8,7 @@ import skuaka.db.*
 import skuaka.shared.*
 
 import java.time.temporal.ChronoUnit
-import java.time.{Instant, LocalDate, ZoneId}
+import java.time.{Instant, ZoneId}
 import java.util.UUID
 import scala.util.Try
 
@@ -30,7 +30,7 @@ final class ResourceRoutes(resources: ResourceStore, events: EventStore, users: 
     authed(req)(u => resources.list(u.admin && param(req, "all").contains("true")).flatMap(Ok(_)))
 
   private def postResources(req: Request[IO]): IO[Response[IO]] =
-    admin(req)(_ =>
+    admin(req, ErrorCode.ResourceAdminOnly)(_ =>
       body[ResourceReq](req)(r =>
         valid(ResourceRoutes.check(UUID.randomUUID(), r)) { x =>
           resources.create(x) *> Created(x)
@@ -39,7 +39,7 @@ final class ResourceRoutes(resources: ResourceStore, events: EventStore, users: 
     )
 
   private def putResource(req: Request[IO], id: UUID): IO[Response[IO]] =
-    admin(req)(_ =>
+    admin(req, ErrorCode.ResourceAdminOnly)(_ =>
       body[ResourceReq](req)(r =>
         valid(ResourceRoutes.check(id, r)) { x =>
           resources.update(x).ifM(Ok(x), err(ErrorCode.ResourceNotFound))
@@ -49,12 +49,12 @@ final class ResourceRoutes(resources: ResourceStore, events: EventStore, users: 
 
   // 消す（入っていた予約は外れる. 予定は残る）. 使わなくなっただけなら、予約の受付を止める（active = false）方がよい
   private def deleteResource(req: Request[IO], id: UUID): IO[Response[IO]] =
-    admin(req)(_ => resources.delete(id).ifM(NoContent(), err(ErrorCode.ResourceNotFound)))
+    admin(req, ErrorCode.ResourceAdminOnly)(_ => resources.delete(id).ifM(NoContent(), err(ErrorCode.ResourceNotFound)))
 
   // 予約の一覧（繰り返しは展開して1回ずつ）. from・to は表示のタイムゾーンでの日付（to は含まない. 31日まで）. resource で1つに絞れる
   private def getBookings(req: Request[IO]): IO[Response[IO]] =
     authed(req) { u =>
-      val view = param(req, "tz").flatMap(Time.zone).orElse(Time.zone(u.timezone)).getOrElse(ZoneId.of("Asia/Tokyo"))
+      val view = viewZone(req, u)
       val only = param(req, "resource").flatMap(x => Try(UUID.fromString(x)).toOption).map(List(_))
       (date(param(req, "from")), date(param(req, "to"))) match {
         case (Some(a), Some(b)) if b.isAfter(a) && ChronoUnit.DAYS.between(a, b) <= 31 =>
@@ -106,11 +106,6 @@ final class ResourceRoutes(resources: ResourceStore, events: EventStore, users: 
       }
     }.sortBy(b => (b.start, b.end))
 
-  /** 管理者だけ. */
-  private def admin(req: Request[IO])(f: User => IO[Response[IO]]): IO[Response[IO]] =
-    authed(req)(u => if u.admin then f(u) else err(ErrorCode.ResourceAdminOnly))
-
-  private def date(s: Option[String]): Option[LocalDate] = s.flatMap(x => Try(LocalDate.parse(x)).toOption)
 }
 
 object ResourceRoutes {

@@ -31,6 +31,7 @@ object ApiRoutes {
       calendarRoutes.routes <+>
       new EventRoutes(events, calendars, users, resources, sess, skaka, notifier, hooks).routes <+>
       new ResourceRoutes(resources, events, users, sess).routes <+>
+      new AdminRoutes(users, sess).routes <+>
       new LinkRoutes(skaka.map(_.link).toList ++ stui.map(_.link), sess, cfg).routes <+>
       hooks.fold(HttpRoutes.empty[IO])(new HookRoutes(_, stui, calendars, users, sess).routes) <+>
       oauth.fold(HttpRoutes.empty[IO])(new OAuthRoutes(_, sess, cfg).routes) <+>

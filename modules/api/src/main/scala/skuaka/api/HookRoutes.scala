@@ -32,25 +32,28 @@ final class HookRoutes(hooks: HookService,
   }
 
   private def getCalendarHooks(req: Request[IO], id: UUID): IO[Response[IO]] =
-    authed(req)(u => editor(u, id)(list(id).flatMap(Ok(_))))
+    authedBy(req)(p => editor(p.user, id)(_ => list(p, id).flatMap(Ok(_))))
 
   private def postCalendarHooks(req: Request[IO], id: UUID): IO[Response[IO]] =
-    authed(req)(u =>
-      editor(u, id)(body[HookReq](req)(r =>
-        hooks.check(u, r, None).flatMap {
-          case Left(m) => err(ErrorCode.HookInvalid, m)
-          case Right((s, secret)) => hooks.store.create(id, s, secret, u.id) *> list(id).flatMap(Created(_))
-        }
-      ))
+    authedBy(req)(p =>
+      editor(p.user, id)(_ =>
+        body[HookReq](req)(r =>
+          hooks.check(p.user, r, None).flatMap {
+            case Left(m) => err(ErrorCode.HookInvalid, m)
+            case Right((s, secret)) => hooks.store.create(id, s, secret, p.user.id) *> list(p, id).flatMap(Created(_))
+          }
+        )
+      )
     )
 
   private def putHook(req: Request[IO], id: UUID): IO[Response[IO]] =
-    authed(req)(u =>
-      withHook(u, id)(h =>
+    authedBy(req)(p =>
+      withHook(p.user, id)(h =>
         body[HookReq](req)(r =>
-          hooks.check(u, r, Some(h)).flatMap {
+          hooks.check(p.user, r, Some(h)).flatMap {
             case Left(m) => err(ErrorCode.HookInvalid, m)
-            case Right((s, secret)) => hooks.store.update(id, s, secret) *> list(h.calendarId).flatMap(Ok(_))
+            case Right((s, secret)) =>
+              hooks.store.update(id, s, secret, p.user.id) *> list(p, h.calendarId).flatMap(Ok(_))
           }
         )
       )
@@ -77,46 +80,45 @@ final class HookRoutes(hooks: HookService,
       })
     )
 
-  /** 通知先の一覧（最後の送信と、stui の連携を使う人を付ける）. */
-  private def list(calendarId: UUID): IO[List[HookDto]] =
+  /**
+   * 通知先の一覧（最後の送信と、stui の連携を使う人・送り先を決めた人を付ける）.
+   * Webhook の URL と署名の鍵は、参照のみの API トークン・read の連携には返さない.
+   */
+  private def list(p: Principal, calendarId: UUID): IO[List[HookDto]] =
     hooks.store.list(calendarId).flatMap { hs =>
-      (hooks.store.lastDeliveries(hs.map(_.id)), hs.flatMap(_.ownerId).distinct.traverse(users.find)).mapN {
-        (last, owners) =>
-          val byId = owners.flatten.map(o => o.id -> o.brief).toMap
+      (
+        hooks.store.lastDeliveries(hs.map(_.id)),
+        users.briefsOf(hs.flatMap(h => h.ownerId.toList ++ h.createdBy))
+      ).mapN {
+        (last, byId) =>
+          def secret(h: HookRow, v: String) = if h.kind == HookKind.Url && p.canWrite then v else ""
           hs.map(h =>
             HookDto(
               h.id,
               h.kind,
               h.name,
-              if h.kind == HookKind.Url then h.url else "",
-              if h.kind == HookKind.Url then h.secret else "",
+              secret(h, h.url),
+              secret(h, h.secret),
               h.events,
               h.enabled,
               h.channelId,
               h.channelName,
               h.ownerId.flatMap(byId.get),
-              last.get(h.id)
+              last.get(h.id),
+              h.createdBy.flatMap(byId.get)
             )
           )
       }
     }
 
   /** カレンダーの所有者か変更の権限がある人だけ（見えないカレンダーは 404）. */
-  private def editor(u: User, calendarId: UUID)(f: => IO[Response[IO]]): IO[Response[IO]] =
-    calendars.get(u.id, calendarId).flatMap {
-      case None => err(ErrorCode.CalendarNotFound)
-      case Some(c) if CalRole.rank(c.role) >= CalRole.rank(CalRole.Edit) => f
-      case Some(_) => err(ErrorCode.HookNotEditable)
-    }
+  private def editor(u: User, calendarId: UUID)(f: CalendarRow => IO[Response[IO]]): IO[Response[IO]] =
+    withRole(calendars, u, calendarId, CalRole.Edit, ErrorCode.CalendarNotFound)(ErrorCode.HookNotEditable)(f)
 
   private def withHook(u: User, id: UUID)(f: HookRow => IO[Response[IO]]): IO[Response[IO]] =
     hooks.store.get(id).flatMap {
       case None => err(ErrorCode.HookNotFound)
       case Some(h) =>
-        calendars.get(u.id, h.calendarId).flatMap {
-          case None => err(ErrorCode.HookNotFound)
-          case Some(c) if CalRole.rank(c.role) >= CalRole.rank(CalRole.Edit) => f(h)
-          case Some(_) => err(ErrorCode.HookNotEditable)
-        }
+        withRole(calendars, u, h.calendarId, CalRole.Edit, ErrorCode.HookNotFound)(ErrorCode.HookNotEditable)(_ => f(h))
     }
 }

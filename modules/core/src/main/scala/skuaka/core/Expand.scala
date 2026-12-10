@@ -78,8 +78,23 @@ object Expand {
   private def candidateDates(start: LocalDate, r: Recurrence, firstK: Long): Iterator[LocalDate] = {
     val n = math.max(1, r.interval)
     val steps = Iterator.range(firstK.toInt, firstK.toInt + 100000)
-    steps.flatMap(k => setPos(periodDates(start, r, k.toLong * n), r.bySetPos).filterNot(_.isBefore(start)))
+    // 当たる日のない期間が MaxEmptyPeriods 続いたら打ち切る（当たる日の無い繰り返しで空回りし続けないように）
+    var empty = 0
+    steps.map { k =>
+      val ds = setPos(periodDates(start, r, k.toLong * n), r.bySetPos).filterNot(_.isBefore(start))
+      empty = if ds.isEmpty then empty + 1 else 0
+      ds
+    }.takeWhile(_ => empty < MaxEmptyPeriods).flatMap(identity).takeWhile(Span.inRange)
   }
+
+  /**
+   * 当たる日のない期間が続いたときに打ち切る数. 毎日の繰り返しで2月29日だけ（8年空くことがある）でも続くよう、
+   * 日の単位で8年より長くする.
+   */
+  val MaxEmptyPeriods = 3000
+
+  /** 繰り返しに1回でも当たる日があるか（保存のときに、当たる日の無い繰り返しを断る）. */
+  def hasOccurrence(span: Span, zone: ZoneId, r: Recurrence): Boolean = all(span, zone, r).hasNext
 
   /** BYSETPOS: 期間の候補（昇順）のうち、指定した番目のもの（1 は最初、-1 は最後）. */
   private def setPos(ds: List[LocalDate], pos: List[Int]): List[LocalDate] =

@@ -7,7 +7,6 @@ import skuaka.db.*
 import sbirds.observe.{Log, Metrics, Telemetry}
 import sbirds.links.{StuiClient, StuiMessage}
 import sbirds.push.{PushMessage, PushService}
-import skuaka.shared.Reminders
 
 import java.time.{Instant, LocalDate}
 import java.util.UUID
@@ -40,22 +39,21 @@ final class EventNotifier(events: EventStore,
   def invited(by: User, id: UUID, guests: List[UUID]): IO[Unit] =
     IO.whenA(guests.nonEmpty) {
       Telemetry.span("event.invite", "event.id" -> id.toString)(events.get(id).flatMap(_.traverse_ { r =>
-        guests.traverse_(g =>
-          users.find(g).flatMap(_.filterNot(_.disabled).traverse_ { t =>
-            val body = s"${r.title}\n${When.text(r.span, When.zone(t.timezone))}" +
-              (if r.location.nonEmpty then s"\n${r.location}" else "")
-            push.send(g, PushMessage(s"${by.name} さんから予定に招待されました", body, "/", Some(s"invite-$id"))) *>
-              IO.whenA(t.chatInvites)(dm(
-                g,
-                StuiMessage(
-                  s"📅 ${r.title}",
-                  s"${StuiMessage.plain(by.name)} さんから予定に招待されました\n${When.range(r.span, When.zone(t.timezone))}" +
-                    (if r.location.nonEmpty then s"\n📍 ${StuiMessage.plain(r.location)}" else ""),
-                  HookPayload.link(publicUrl, r, r.span)
-                )
-              ))
-          })
-        )
+        users.findMany(guests).flatMap(_.filterNot(_.disabled).traverse_ { t =>
+          val g = t.id
+          val body = s"${r.title}\n${When.text(r.span, When.zone(t.timezone))}" +
+            (if r.location.nonEmpty then s"\n${r.location}" else "")
+          push.send(g, PushMessage(s"${by.name} さんから予定に招待されました", body, "/", Some(s"invite-$id"))) *>
+            IO.whenA(t.chatInvites)(dm(
+              g,
+              StuiMessage(
+                s"📅 ${r.title}",
+                s"${StuiMessage.plain(by.name)} さんから予定に招待されました\n${When.range(r.span, When.zone(t.timezone))}" +
+                  (if r.location.nonEmpty then s"\n📍 ${StuiMessage.plain(r.location)}" else ""),
+                HookPayload.link(publicUrl, r, r.span)
+              )
+            ))
+        })
       })).handleErrorWith(e => Log.report(ErrorCode.InvitePushFailed, e.toString, e))
     }
 
@@ -70,30 +68,19 @@ final class EventNotifier(events: EventStore,
     IO.realTimeInstant.flatMap(go)
   }
 
-  /** (last, now] に通知の時刻が来た回を送る. */
-  private def scan(last: Instant, now: Instant): IO[Unit] =
-    events.overlapping(last, now.plusSeconds(Reminders.MaxMinutes * 60L + 60), timedWithReminders = true).flatMap {
-      rows =>
-        val due = for {
-          r <- rows
-          o <- Expand.occurrences(
-            r.span,
-            r.zone,
-            r.recurrence,
-            r.exdates.toSet,
-            last,
-            now.plusSeconds(r.reminders.max * 60L + 1),
-            r.zone
-          )
-          m <- r.reminders
-          at = o.bounds(r.zone)._1.minusSeconds(m * 60L)
-          if at.isAfter(last) && !at.isAfter(now)
-        } yield (r, o, m)
-        due.traverse_((r, o, m) => events.markReminder(r.id, o.key, m).ifM(remind(r, o, m), IO.unit))
-    }
+  /**
+   * (last, now] に通知の時刻が来た回を送る. 読むのは、次の通知の時刻（event.reminder_at）が来た予定と、
+   * 保存し直してまだ計算していない予定だけ. 送った後に次の時刻を書く.
+   */
+  private[api] def scan(last: Instant, now: Instant): IO[Unit] =
+    events.remindersDue(now).flatMap(_.traverse_ { r =>
+      EventNotifier.due(r, last, now).traverse_((o, m) =>
+        events.markReminder(r.id, o.key, m).ifM(remind(r, o, m), IO.unit)
+      ) *> events.setReminderAt(r.id, r.version, EventNotifier.next(r, now))
+    })
 
   private def remind(r: EventRow, o: Span, minutes: Int): IO[Unit] = {
-    val when = if minutes == 0 then "" else s"（${Reminders.label(minutes).stripSuffix("前")}後）"
+    val when = When.until(minutes)
     // 画面を開いているときの通知（Store.reminders）と同じ tag にして、2つ出ないようにする
     val tag = s"${r.id}${o.key}-$minutes"
     events.reminderTargets(r.id, r.calendarId).flatMap(_.traverse_ {
@@ -113,4 +100,46 @@ final class EventNotifier(events: EventStore,
           ))
     }) *> hooks.traverse_(_.reminder(r, o, minutes)) *> Metrics.count("skuaka.reminders.sent")
   }
+}
+
+object EventNotifier {
+
+  /** 次の通知の時刻を探す先（これより先に回がなければ、その時刻に探し直す）. */
+  private val Horizon = java.time.Duration.ofDays(400)
+
+  /** (last, now] に通知の時刻が来た回と、何分前の通知か. */
+  def due(r: EventRow, last: Instant, now: Instant): List[(Span, Int)] =
+    if r.reminders.isEmpty then Nil
+    else
+      for {
+        o <- Expand.occurrences(
+          r.span,
+          r.zone,
+          r.recurrence,
+          r.exdates.toSet,
+          last,
+          now.plusSeconds(r.reminders.max * 60L + 1),
+          r.zone
+        )
+        m <- r.reminders
+        at = o.bounds(r.zone)._1.minusSeconds(m * 60L)
+        if at.isAfter(last) && !at.isAfter(now)
+      } yield (o, m)
+
+  /** now より後の、次の通知の時刻（なければ None. 繰り返しで Horizon の先まで回がなければ、その時刻に探し直す）. */
+  def next(r: EventRow, now: Instant): Option[Instant] =
+    if r.reminders.isEmpty then None
+    else {
+      val to = now.plus(Horizon)
+      val ats = Expand.occurrences(
+        r.span,
+        r.zone,
+        r.recurrence,
+        r.exdates.toSet,
+        now,
+        to.plusSeconds(r.reminders.max * 60L + 1),
+        r.zone
+      ).flatMap(o => r.reminders.map(m => o.bounds(r.zone)._1.minusSeconds(m * 60L))).filter(_.isAfter(now))
+      ats.minOption.orElse(Option.when(r.recurrence.isDefined)(to))
+    }
 }

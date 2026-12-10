@@ -104,6 +104,7 @@ def permText(s: State) = s.perm.mapC {
 }
 def canAsk(s: State) = s.perm.mapC(_ == "default")
 def zones: List[String] = Cal.timezones()
+def isAdmin = Store.isAdmin
 </script>
 
 <template>
@@ -164,6 +165,7 @@ def zones: List[String] = Cal.timezones()
       <p><PushToggle /></p>
     </section>
     <ApiTokenSettings mcpName="skuaka" curlPath="/api/events?from=2026-11-01&amp;to=2026-12-01" writeLabel="読み書き（予定の作成・変更・削除もできる）" about="予定を読み書きしたりできます。" tools="予定の一覧・検索・詳細・作成・変更・削除、招待への返事、空き時間の検索、カレンダーの一覧、任意の REST API の呼び出し。" :linksAbout='s"あなたが許可して、あなたの権限で予定を使っているサービス（AI エージェントの ${AppNames.nameOf("skakapo")} など）です。"' linkLost="このサービスはあなたの予定を読み書きできなくなります" />
+    <UserAdmin v-if="isAdmin" />
     <section class="panel">
       <h2>キーボードの操作</h2>
       <table class="keys"><tr v-for="k in Keys.list"><td><kbd>{{ k._1 }}</kbd></td><td class="small">{{ k._2 }}</td></tr></table>

@@ -53,9 +53,7 @@ Scala.js + [Scalactive](https://github.com/Ondeoma/scalactive)、Vite。設計�
 | `modules/shared` | バックエンドと画面（Scala.js）で共有する API の型（circe）と、繰り返し（RRULE）の読み書き |
 | `modules/core` | 繰り返しの展開、iCalendar の書き出し（純粋なロジック） |
 | `modules/db` | doobie のストア、Flyway のマイグレーション |
-| `modules/observe` | 観測（OpenTelemetry. ログ・メトリクス・トレースを OTLP で skorimako に送る） |
-| `modules/push` | プッシュ通知（PWA. Web Push の暗号化と VAPID. 招待と予定のリマインダーを送る） |
-| `modules/auth` | OIDC（Authorization Code + PKCE + nonce、ID トークンの署名の検証（JWKS）、IdP からのログアウト） |
+| `modules/auth` | API トークンの接頭辞と、連携のトークンの暗号の設定（OIDC・観測・プッシュ通知は sbirds-lib の `auth`・`observe`・`push`） |
 | `modules/devidp` | 開発・テスト用の簡易 OIDC プロバイダ（本番では使わない） |
 | `modules/api` | http4s のルート（認証・カレンダー・予定・iCalendar の配信） |
 | `modules/app` | 起動・設定（環境変数）・画面の配信 |
@@ -98,7 +96,7 @@ java -cp 'dist/lib/*' skuaka.app.Main
 
 Docker: `scripts/dist.sh` のあと `docker build -f deploy/docker/app.Dockerfile -t skuaka .`
 
-環境変数（すべては `modules/app/src/main/scala/skuaka/app/Main.scala` の `Config`）:
+環境変数（すべては `modules/app/src/main/scala/skuaka/app/Config.scala`）:
 
 | 変数 | 内容 |
 |---|---|
@@ -107,11 +105,12 @@ Docker: `scripts/dist.sh` のあと `docker build -f deploy/docker/app.Dockerfil
 | `OIDC_ISSUER` / `OIDC_CLIENT_ID` / `OIDC_CLIENT_SECRET` | OIDC。IdP には Redirect URI `${PUBLIC_URL}/auth/callback`、ログアウト後の戻り先 `${PUBLIC_URL}/` を登録する |
 | `OIDC_SCOPES` | 要求するスコープ（既定 `openid profile email`） |
 | `OIDC_GROUPS_CLAIM` / `OIDC_ALLOWED_GROUPS` | 所属グループのクレーム名（既定 `groups`）と、ログインを許すグループ（カンマ区切り。未設定ならだれでも） |
-| `ADMIN_GROUPS` | 管理者のグループ（カンマ区切り。`OIDC_GROUPS_CLAIM` のクレームで判定し、ログインのたびに決め直す）。管理者は会議室・備品を登録・変更できる。未設定なら管理者はいない |
+| `ADMIN_GROUPS` | 管理者のグループ（カンマ区切り。`OIDC_GROUPS_CLAIM` のクレームで判定し、ログインのたびに決め直す）。管理者は会議室・備品を登録・変更し、設定の画面の「利用者の管理」で利用者を無効にできる（どちらも画面からだけ。API トークンではできない）。未設定なら管理者はいない |
 | `SESSION_DAYS` | ログインの有効日数（既定 14） |
+| `API_TOKEN_LOGIN_DAYS` | API トークン・連携（OAuth）のトークンは、持ち主がこの日数のあいだに IdP からログインしていなければ使えない（既定 90。0 で確かめない。IdP で外した人のトークンを止めるため） |
 | `HTTP_PORT` | 待ち受けるポート（既定 8080） |
 | `BIND_HOST` | 待ち受けるアドレス（既定 `0.0.0.0`。`DEV_LOGIN` のときは既定 `127.0.0.1`） |
-| `RATE_LIMIT_AUTH` / `RATE_LIMIT_PUBLIC` | IP ごとの1分あたりの回数の上限。ログインと OAuth の認可の画面（`/auth/…`・`/oauth/authorize`、既定 20）と、OAuth のトークンの発行・失効（`/oauth/token`・`/oauth/revoke`）・公開リンク（`/api/public/…`・`/ics/…`）（既定 120）。0 で制限しない。超えたら 429 |
+| `RATE_LIMIT_AUTH` / `RATE_LIMIT_PUBLIC` | IP ごとの1分あたりの回数の上限。ログインと OAuth の認可の画面（`/auth/…`・`/oauth/authorize`、既定 20）と、OAuth のトークンの発行・失効（`/oauth/token`・`/oauth/revoke`）・公開リンク（`/api/public/…`・`/ics/…`）（既定 120）。0 で制限しない。超えたら 429。このほか、購読・取り込み（20）と利用者の検索（120）にも決まった枠がある |
 | `TRUSTED_PROXIES` | リバースプロキシの IP か CIDR（カンマ区切り）。そこから来た要求だけ `X-Forwarded-For` から利用者の IP を読む。未設定なら直接つないできた相手の IP で数える |
 | `STATIC_DIR` | ビルド済みの画面（`dist/static`） |
 | `APP_SECRET` | 秘密の値（連携のトークン）を暗号化する鍵（16文字以上. skaka・stui と連携するときは必須） |
@@ -127,7 +126,8 @@ Docker: `scripts/dist.sh` のあと `docker build -f deploy/docker/app.Dockerfil
 | `SKORIMAKO_RUM_TOKEN` / `SKORIMAKO_RUM_URL` / `SKORIMAKO_RUM_SAMPLE_RATE` | 画面のブラウザの観測（skorimako の RUM）。トークンは skorimako の管理の画面で登録したアプリのもの。URL を省略すると `SKORIMAKO_URL` |
 | `VAPID_SUBJECT` | プッシュ通知（PWA）の連絡先（`mailto:…` か `https://…`。省略すると `PUBLIC_URL`）。VAPID の鍵は初回の起動で作って DB に保存する |
 | `ICS_SYNC_MINUTES` | iCalendar の URL の購読を読み直す間隔（分. 既定 60、5以上） |
-| `ICS_ALLOW_PRIVATE_URLS` | `true` なら、購読の URL に内部のアドレス（localhost・社内のネットワーク）も許す（開発用. 本番では使わない） |
+| `ICS_ALLOW_PRIVATE_URLS` | `true` なら、購読の URL に社内のネットワーク（プライベートな IP）も許す。loopback（localhost）・リンクローカル（クラウドのメタデータ）は許さない |
+| `ICS_ALLOW_INTERNAL` | 購読の URL に許す内部のアドレス（CIDR・IP・ホスト名をカンマ区切り。既定は空）。開発では `localhost,127.0.0.1,::1`（`scripts/dev-env.sh`） |
 | `DEV_LOGIN` | `true` で開発用のログイン（名前だけ。OIDC を設定しないときだけ）。`PUBLIC_URL` が手元（`localhost`・`127.0.0.1`・`[::1]`・`*.localhost`）か、sweka のプレビュー（`DEPLOY_ENV=preview`）のときだけ使える（それ以外では起動しない） |
 
 ### OIDC の IdP の設定

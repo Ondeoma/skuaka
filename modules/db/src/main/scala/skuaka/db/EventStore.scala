@@ -31,8 +31,48 @@ object VisibleEvent {
   }
 }
 
+/** 取り込む予定の1行（EventStore.importSql の引数）. */
+final case class ImportParams(id: UUID,
+                              calendarId: UUID,
+                              organizerId: Option[UUID],
+                              title: String,
+                              description: String,
+                              location: String,
+                              allDay: Boolean,
+                              startAt: Option[Instant],
+                              endAt: Option[Instant],
+                              startDate: Option[java.time.LocalDate],
+                              endDate: Option[java.time.LocalDate],
+                              timezone: String,
+                              rrule: Option[String],
+                              exdates: Array[String],
+                              rangeStart: Instant,
+                              rangeEnd: Option[Instant],
+                              sourceUid: String)
+
 /** 予定の列と期間の条件（会議室・備品の予約でも使う）. */
 object EventStore {
+
+  /** 1つのカレンダーに入れられる予定の数（取り込みで際限なく増やさないように）. */
+  val MaxEventsPerCalendar = 50000
+
+  /**
+   * 取り込んだ予定を書く文（元の UID ごとに、なければ作り、あれば変わったところだけ上書きする. 変わらなければ書かない＝数えない）.
+   * 取り込みで作った予定には色・通知を付けない.
+   */
+  val importSql: String =
+    """insert into event as e (id, calendar_id, organizer_id, title, description, location, all_day, start_at, end_at, start_date, end_date,
+         timezone, rrule, exdates, range_start, range_end, source_uid)
+       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       on conflict (calendar_id, source_uid) where source_uid is not null do update set
+         title = excluded.title, description = excluded.description, location = excluded.location, all_day = excluded.all_day,
+         start_at = excluded.start_at, end_at = excluded.end_at, start_date = excluded.start_date, end_date = excluded.end_date,
+         timezone = excluded.timezone, rrule = excluded.rrule, exdates = excluded.exdates,
+         range_start = excluded.range_start, range_end = excluded.range_end, version = e.version + 1, updated_at = now(),
+         reminder_at = null
+       where (e.title, e.description, e.location, e.all_day, e.start_at, e.end_at, e.start_date, e.end_date, e.timezone, e.rrule, e.exdates)
+         is distinct from (excluded.title, excluded.description, excluded.location, excluded.all_day, excluded.start_at, excluded.end_at,
+         excluded.start_date, excluded.end_date, excluded.timezone, excluded.rrule, excluded.exdates)"""
 
   /** EventRow の列（別名 e）. */
   val cols: Fragment =
@@ -104,6 +144,13 @@ final class EventStore(xa: Transactor[IO]) extends TxStore(xa) {
   def forCalendar(calendarId: UUID): IO[List[EventRow]] = tx((fr"select" ++ cols ++
     fr"from event e where e.calendar_id = $calendarId order by e.range_start").query[EventRow].to[List])
 
+  /** カレンダーの予定の数と最後に変えた時刻（iCalendar の配信の ETag. 予定を足す・変える・消すと変わる）. */
+  def feedVersion(calendarId: UUID): IO[(Int, Option[Instant])] =
+    tx(sql"select count(*)::int, max(updated_at) from event where calendar_id = $calendarId".query[(
+      Int,
+      Option[Instant]
+    )].unique)
+
   def attendees(id: UUID): IO[List[AttendeeDto]] = tx(
     (fr"select u.id, u.name, u.email," ++ UserCols.avatar("u") ++
       fr""", a.response from event_attendee a join app_user u on u.id = a.user_id
@@ -164,7 +211,7 @@ final class EventStore(xa: Transactor[IO]) extends TxStore(xa) {
     (fr"""update event set calendar_id = ${r.calendarId}, title = ${r.title}, description = ${r.description}, location = ${r.location},
             all_day = ${r.allDay}, start_at = ${r.startAt}, end_at = ${r.endAt}, start_date = ${r.startDate}, end_date = ${r.endDate},
             timezone = ${r.timezone}, color = ${r.color}, rrule = ${r.rrule}, exdates = ${r.exdates.toArray}, reminders = ${r.reminders.toArray},
-            range_start = $rs, range_end = $re, version = version + 1, updated_at = now()
+            range_start = $rs, range_end = $re, version = version + 1, updated_at = now(), reminder_at = null
           where id = ${r.id}""" ++ check).update.run.flatMap { n =>
       if n == 0 then false.pure[ConnectionIO] else attendees.traverse_(setAttendees(r.id, _)).as(true)
     }
@@ -176,33 +223,54 @@ final class EventStore(xa: Transactor[IO]) extends TxStore(xa) {
    * 取り込んだ予定を書く（元の UID ごとに、なければ作り、あれば変わったところだけ上書きする. 1つのトランザクションで）.
    * removeMissing なら、このカレンダーの取り込んだ予定のうち rows にないものを消す（購読で元から消えた予定）.
    * 取り込みで作った予定にはゲストを付けない. 戻り値は (作った数, 変えた数, 消した数).
+   * 書いた後のカレンダーの予定の数が MaxEventsPerCalendar を超えるなら、何も書かずに None.
    */
-  def importEvents(calendarId: UUID, rows: List[(String, EventRow)], removeMissing: Boolean): IO[(Int, Int, Int)] = tx {
-    val upserts = rows.traverse {
-      (uid, r) =>
-        val (rs, re) = rangeOf(r)
-        sql"""insert into event as e (id, calendar_id, organizer_id, title, description, location, all_day, start_at, end_at, start_date, end_date,
-              timezone, color, rrule, exdates, reminders, range_start, range_end, source_uid)
-            values (${r.id}, $calendarId, ${r.organizerId}, ${r.title}, ${r.description}, ${r.location}, ${r.allDay}, ${r.startAt}, ${r.endAt},
-              ${r.startDate}, ${r.endDate}, ${r.timezone}, ${r.color}, ${r.rrule}, ${r.exdates.toArray}, ${r.reminders.toArray}, $rs, $re, $uid)
-            on conflict (calendar_id, source_uid) where source_uid is not null do update set
-              title = excluded.title, description = excluded.description, location = excluded.location, all_day = excluded.all_day,
-              start_at = excluded.start_at, end_at = excluded.end_at, start_date = excluded.start_date, end_date = excluded.end_date,
-              timezone = excluded.timezone, rrule = excluded.rrule, exdates = excluded.exdates,
-              range_start = excluded.range_start, range_end = excluded.range_end, version = e.version + 1, updated_at = now()
-            where (e.title, e.description, e.location, e.all_day, e.start_at, e.end_at, e.start_date, e.end_date, e.timezone, e.rrule, e.exdates)
-              is distinct from (excluded.title, excluded.description, excluded.location, excluded.all_day, excluded.start_at, excluded.end_at,
-              excluded.start_date, excluded.end_date, excluded.timezone, excluded.rrule, excluded.exdates)
-            returning (xmax = 0)""".query[Boolean].option
+  def importEvents(calendarId: UUID,
+                   rows: List[(String, EventRow)],
+                   removeMissing: Boolean): IO[Option[(Int, Int, Int)]] = tx {
+    val uids = rows.map(_._1).toArray
+    val params = rows.map { (uid, r) =>
+      val (rs, re) = rangeOf(r)
+      ImportParams(
+        r.id,
+        calendarId,
+        r.organizerId,
+        r.title,
+        r.description,
+        r.location,
+        r.allDay,
+        r.startAt,
+        r.endAt,
+        r.startDate,
+        r.endDate,
+        r.timezone,
+        r.rrule,
+        r.exdates.toArray,
+        rs,
+        re,
+        uid
+      )
     }
     val remove =
       if !removeMissing then 0.pure[ConnectionIO]
       else sql"""delete from event where calendar_id = $calendarId and source_uid is not null
-                 and not (source_uid = any(${rows.map(_._1).toArray}))""".update.run
-    for {
-      rs <- upserts
-      n <- remove
-    } yield (rs.count(_.contains(true)), rs.count(_.contains(false)), n)
+                 and not (source_uid = any($uids))""".update.run
+    // 前からある UID（作った数と変えた数を分けるため. 書くのはまとめて1回のバッチで）
+    (
+      sql"select source_uid from event where calendar_id = $calendarId and source_uid = any($uids)".query[
+        String
+      ].to[Set],
+      sql"select count(*)::int from event where calendar_id = $calendarId".query[Int].unique
+    ).tupled.flatMap { (existing, total) =>
+      val created = rows.count(r => !existing.contains(r._1))
+      if (if removeMissing then rows.size else total + created) > EventStore.MaxEventsPerCalendar then
+        none[(Int, Int, Int)].pure[ConnectionIO]
+      else
+        for {
+          written <- Update[ImportParams](EventStore.importSql).updateMany(params)
+          n <- remove
+        } yield Some((created, written - created, n))
+    }
   }
 
   def rsvp(id: UUID, uid: UUID, response: String): IO[Boolean] =
@@ -215,12 +283,26 @@ final class EventStore(xa: Transactor[IO]) extends TxStore(xa) {
 
   // ---------------------------------------------------------------- リマインダー（プッシュ通知）・メトリクス
 
-  /** すべてのカレンダーの [from, to) に重なりうる予定（timedWithReminders なら、通知の付いた時刻のある予定だけ）. 繰り返しの展開は呼び出し側で行う. */
-  def overlapping(from: Instant, to: Instant, timedWithReminders: Boolean = false): IO[List[EventRow]] =
-    tx((fr"select" ++ cols ++ fr"from event e where" ++ overlaps("e", from, to) ++
-      (if timedWithReminders then fr"and not e.all_day and cardinality(e.reminders) > 0" else Fragment.empty)).query[
-      EventRow
-    ].to[List])
+  /** すべてのカレンダーの [from, to) に重なりうる予定. 繰り返しの展開は呼び出し側で行う. */
+  def overlapping(from: Instant, to: Instant): IO[List[EventRow]] =
+    tx((fr"select" ++ cols ++ fr"from event e where" ++ overlaps("e", from, to)).query[EventRow].to[List])
+
+  /**
+   * リマインダーの時刻が来たか、まだ次の時刻を計算していない（保存し直した）、通知の付いた時刻のある予定（索引 event_reminder_at_idx）.
+   * 呼び出し側で送ってから setReminderAt で次の時刻を書く.
+   */
+  def remindersDue(now: Instant): IO[List[EventRow]] =
+    tx((fr"select" ++ cols ++ fr"""from event e where not e.all_day and cardinality(e.reminders) > 0
+          and (e.reminder_at is null or e.reminder_at <= $now)""").query[EventRow].to[List])
+
+  /** 次のリマインダーの時刻を書く（None は次がない. 読んだ後に保存し直されていれば書かない. 保存で null に戻るので次に計算し直す）. */
+  def setReminderAt(id: UUID, version: Int, at: Option[Instant]): IO[Unit] =
+    tx(sql"""update event set reminder_at = coalesce($at, 'infinity'::timestamptz)
+             where id = $id and version = $version""".update.run.void)
+
+  /** カレンダーの予定の数（作る数の上限を確かめる）. */
+  def count(calendarId: UUID): IO[Int] =
+    tx(sql"select count(*)::int from event where calendar_id = $calendarId".query[Int].unique)
 
   /**
    * リマインダーを受け取る人（ユーザーの ID・タイムゾーン・stui の DM でも受け取るか）: カレンダーの所有者・共有された人（チームへの公開で加えた人は除く）と、

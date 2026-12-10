@@ -17,6 +17,7 @@ import org.typelevel.ci.CIString
 import sbirds.auth.{OidcClient, OidcConfig}
 import skuaka.db.*
 import doobie.implicits.*
+import doobie.postgres.implicits.*
 import sbirds.devidp.DevIdp
 import skuaka.shared.*
 
@@ -212,7 +213,14 @@ class FlowSpec extends munit.CatsEffectSuite {
           allowHttp = true
         )
       val importer =
-        new CalendarImporter(Client.fromHttpApp(fakeIcs.orNotFound), cals, events, users, NetGuard.Policy.allowAll)
+        new CalendarImporter(
+          Client.fromHttpApp(fakeIcs.orNotFound),
+          cals,
+          events,
+          users,
+          NetGuard.Policy.allowAll,
+          manualSyncGap = Duration.Zero
+        )
       val app = ApiRoutes(
         Some(oidc),
         users,
@@ -1808,6 +1816,283 @@ class FlowSpec extends munit.CatsEffectSuite {
       _ <- call(admin, Method.DELETE, s"/api/resources/${pj.id}").map(r => assertEquals(r.status, Status.NoContent))
       wAfter <- call(a, Method.GET, s"/api/events/${w.id}").flatMap(json[EventDto])
       _ = assertEquals(wAfter.resources, Nil)
+    } yield ()
+  }
+
+  // ---------------------------------------------------------------- 仕上げで足した確かめ（権限・上限・壊れた入力）
+
+  private def evAt(cal: UUID, title: String, rec: Option[Recurrence] = None) =
+    EventReq(
+      cal,
+      title,
+      "",
+      "",
+      false,
+      "2026-12-04T01:00:00Z",
+      "2026-12-04T02:00:00Z",
+      "Asia/Tokyo",
+      None,
+      rec,
+      Nil,
+      Nil,
+      None
+    )
+
+  private def primaryOf(t: String): IO[CalendarDto] =
+    call(
+      t,
+      Method.GET,
+      "/api/calendars"
+    ).flatMap(json[List[CalendarDto]]).map(_.find(_.primary).getOrElse(fail("no primary")))
+
+  private def meOf(t: String): IO[MeDto] = call(t, Method.GET, "/api/me").flatMap(json[MeDto])
+
+  test("通知先: 共有から外した人・閲覧に下げた人が設定した通知先は止まり、積んであった分も送らない") {
+    def calls = { val xs = stuiCalls.toArray.toList.map(_.toString); stuiCalls.clear(); xs }
+    def flush = IO.sleep(300.millis) *> hookService.store.process(50)(hookService.send).void
+    val url = Some(HookReq(HookKind.Url, "", "http://hooks.test/recv", HookEvent.all, true).asJson)
+    for {
+      a <- login("通知 持主", "owner@hookperm.example.com")
+      b <- login("通知 共有", "shared@hookperm.example.com")
+      bme <- meOf(b)
+      cal <- primaryOf(a)
+      members = s"/api/calendars/${cal.id}/members"
+      hooksPath = s"/api/calendars/${cal.id}/hooks"
+      _ <- call(
+        a,
+        Method.POST,
+        members,
+        Some(MemberReq(bme.id.toString, CalRole.Edit).asJson)
+      ).flatMap(json[List[MemberDto]])
+      hs <- call(b, Method.POST, hooksPath, url).flatMap(json[List[HookDto]])
+      _ = assertEquals(hs.map(_.createdBy.map(_.name)), List(Some("通知 共有")))
+      _ = calls
+      _ <- call(a, Method.POST, "/api/events", Some(evAt(cal.id, "共有中の予定").asJson)).flatMap(json[EventDto])
+      _ <- flush
+      _ = assert(calls.exists(_.contains("共有中の予定")))
+      // 閲覧に下げると、その人の通知先は止まる
+      _ <- call(
+        a,
+        Method.POST,
+        members,
+        Some(MemberReq(bme.id.toString, CalRole.View).asJson)
+      ).flatMap(json[List[MemberDto]])
+      hs2 <- call(a, Method.GET, hooksPath).flatMap(json[List[HookDto]])
+      _ = assert(hs2.forall(!_.enabled), hs2)
+      _ <- call(a, Method.POST, "/api/events", Some(evAt(cal.id, "下げた後の予定").asJson)).flatMap(json[EventDto])
+      _ <- flush
+      _ = assert(!calls.exists(_.contains("下げた後の予定")))
+      // 戻して送り直す設定にしても、積んだ後に外されたら送らない
+      _ <- call(
+        a,
+        Method.POST,
+        members,
+        Some(MemberReq(bme.id.toString, CalRole.Edit).asJson)
+      ).flatMap(json[List[MemberDto]])
+      h = hs.head
+      _ <- call(b, Method.PUT, s"/api/hooks/${h.id}", url).flatMap(json[List[HookDto]])
+      _ <- call(a, Method.POST, "/api/events", Some(evAt(cal.id, "外す前に積んだ予定").asJson)).flatMap(json[EventDto])
+      _ <- IO.sleep(300.millis)
+      _ <- call(a, Method.DELETE, s"$members/${bme.id}").flatMap(json[List[MemberDto]])
+      _ <- flush
+      _ = assert(!calls.exists(_.contains("外す前に積んだ予定")))
+      ds <- hookService.store.deliveries(h.id, 5)
+      _ = assertEquals(ds.headOption.flatMap(_.error), Some(HookStore.NotAllowed))
+    } yield ()
+  }
+
+  test("利用者の管理: 管理者が画面から無効にすると、セッション・API トークンが使えなくなる. API トークンでは管理の操作をできない") {
+    val (_, _, xa) = fixture()
+    for {
+      admin <- login("管理 太郎", "kanri@disable.example.com", "skuaka-admins")
+      c <- login("退職 花子", "taishoku@disable.example.com")
+      ame <- meOf(admin)
+      cme <- meOf(c)
+      tok <- call(
+        c,
+        Method.POST,
+        "/api/tokens",
+        Some(ApiTokenReq("x", TokenScope.Write, None).asJson)
+      ).flatMap(json[ApiTokenCreated])
+      atok <- call(admin, Method.POST, "/api/tokens", Some(ApiTokenReq("y", TokenScope.Write, None).asJson))
+        .flatMap(json[ApiTokenCreated])
+      disable = (d: Boolean) => Some(UserDisabledReq(d).asJson)
+      r0 <- call(c, Method.PUT, s"/api/admin/users/${cme.id}/disabled", disable(true))
+      _ = assertEquals(r0.status, Status.Forbidden)
+      // 管理者でも API トークンからは管理の操作（利用者・会議室の登録）をできない
+      r1 <- bearer(atok.token, Method.PUT, s"/api/admin/users/${cme.id}/disabled", disable(true))
+      _ = assertEquals(r1.status, Status.Forbidden)
+      r2 <- bearer(atok.token, Method.POST, "/api/resources", Some(ResourceReq(ResourceKind.Room, "トークンの部屋").asJson))
+      _ = assertEquals(r2.status, Status.Forbidden)
+      self <- call(admin, Method.PUT, s"/api/admin/users/${ame.id}/disabled", disable(true))
+      _ = assertEquals(self.status, Status.BadRequest)
+      found <- call(admin, Method.GET, "/api/admin/users?q=disable.example.com").flatMap(json[List[AdminUserDto]])
+      _ = assertEquals(found.map(_.name).sorted, List("管理 太郎", "退職 花子"))
+      d <- call(admin, Method.PUT, s"/api/admin/users/${cme.id}/disabled", disable(true)).flatMap(json[AdminUserDto])
+      _ = assert(d.disabled)
+      s1 <- call(c, Method.GET, "/api/me")
+      _ = assertEquals(s1.status, Status.Unauthorized)
+      s2 <- bearer(tok.token, Method.GET, "/api/me")
+      _ = assertEquals(s2.status, Status.Unauthorized)
+      // 無効にした人は ID でも共有の相手にできない
+      cal <- primaryOf(admin)
+      sh <- call(
+        admin,
+        Method.POST,
+        s"/api/calendars/${cal.id}/members",
+        Some(MemberReq(cme.id.toString, CalRole.View).asJson)
+      )
+      _ = assertEquals(sh.status, Status.NotFound)
+      // 戻しても、失効させたトークンは戻らない
+      e <- call(admin, Method.PUT, s"/api/admin/users/${cme.id}/disabled", disable(false)).flatMap(json[AdminUserDto])
+      _ = assert(!e.disabled)
+      s3 <- bearer(tok.token, Method.GET, "/api/me")
+      _ = assertEquals(s3.status, Status.Unauthorized)
+      // API トークンは、持ち主が長くログインしていなければ使えない（IdP で外された人のトークンを止める）
+      okBefore <- bearer(atok.token, Method.GET, "/api/me")
+      _ = assertEquals(okBefore.status, Status.Ok)
+      _ <-
+        sql"update app_user set last_login_at = now() - interval '100 days' where id = ${ame.id}".update.run.transact(
+          xa
+        )
+      old <- bearer(atok.token, Method.GET, "/api/me")
+      _ = assertEquals(old.status, Status.Unauthorized)
+      _ <- sql"update app_user set last_login_at = now() where id = ${ame.id}".update.run.transact(xa)
+    } yield ()
+  }
+
+  test("購読: 壊れた iCalendar（大きすぎる DURATION・NUL 文字・範囲の外の日付）でも 500 にならず、読める予定は取り込む. 購読の数に上限がある") {
+    val broken = List(
+      "BEGIN:VCALENDAR",
+      "BEGIN:VEVENT",
+      "UID:big",
+      "DTSTART;TZID=Asia/Tokyo:20261207T100000",
+      "DURATION:P99999999999999999999W",
+      "SUMMARY:あふれる",
+      "END:VEVENT",
+      "BEGIN:VEVENT",
+      "UID:far",
+      "DTSTART:99991207T100000Z",
+      "SUMMARY:遠い未来",
+      "END:VEVENT",
+      "BEGIN:VEVENT",
+      "UID:nul",
+      "DTSTART;TZID=Asia/Tokyo:20261208T100000",
+      "DTEND;TZID=Asia/Tokyo:20261208T110000",
+      "SUMMARY:NUL\u0000入り",
+      "END:VEVENT",
+      "END:VCALENDAR"
+    ).mkString("\r\n")
+    icsBody.set(broken)
+    for {
+      t <- login("壊れ 購読", "broken@ics.example.com")
+      cal <- call(t, Method.POST, "/api/calendars/subscribe", Some(SubscribeReq("https://ics.test/cal.ics").asJson))
+        .flatMap(json[CalendarDto])
+      occ <- december(t)
+      _ = assertEquals(occ.filter(_.calendarId == cal.id).map(_.title), List("あふれる", "NUL入り"))
+      re <- call(t, Method.POST, s"/api/calendars/${cal.id}/sync")
+      _ = assertEquals(re.status, Status.Ok)
+      // 1人が持てる購読の数
+      _ = icsBody.set(ics(("u1", "上限", "20261207")))
+      _ <- (2 to CalendarImporter.MaxSubscriptions).toList.traverse_(_ =>
+        call(t, Method.POST, "/api/calendars/subscribe", Some(SubscribeReq("https://ics.test/cal.ics").asJson))
+          .flatMap(json[CalendarDto])
+      )
+      over <- call(t, Method.POST, "/api/calendars/subscribe", Some(SubscribeReq("https://ics.test/cal.ics").asJson))
+      _ = assertEquals(over.status, Status.Conflict)
+    } yield ()
+  }
+
+  test("予定: 当たる日の無い繰り返し・読めない回の指定は断る（予定は消さない）. 範囲の外の日付も断る") {
+    for {
+      t <- login("繰返 確認", "rrule@check.example.com")
+      cal <- primaryOf(t)
+      never = Recurrence(Recurrence.Monthly, byMonthDay = List(30), byMonth = List(2))
+      r0 <- call(t, Method.POST, "/api/events", Some(evAt(cal.id, "2月30日", Some(never)).asJson))
+      _ = assertEquals(r0.status, Status.BadRequest)
+      far <- call(
+        t,
+        Method.POST,
+        "/api/events",
+        Some(evAt(cal.id, "遠い").copy(start = "3000-01-01T00:00:00Z", end = "3000-01-01T01:00:00Z").asJson)
+      )
+      _ = assertEquals(far.status, Status.BadRequest)
+      e <- call(t, Method.POST, "/api/events", Some(evAt(cal.id, "毎週", Some(Recurrence(Recurrence.Weekly))).asJson))
+        .flatMap(json[EventDto])
+      bad <- call(t, Method.DELETE, s"/api/events/${e.id}?scope=this&occurrence=garbage")
+      _ = assertEquals(bad.status, Status.BadRequest)
+      still <- call(t, Method.GET, s"/api/events/${e.id}")
+      _ = assertEquals(still.status, Status.Ok)
+      ok <- call(t, Method.DELETE, s"/api/events/${e.id}?scope=this&occurrence=2026-12-11T01:00:00Z")
+      _ = assertEquals(ok.status, Status.NoContent)
+    } yield ()
+  }
+
+  test("秘密の値: 参照のみのトークンには公開リンク・購読の URL・Webhook の鍵を返さない. iCalendar の配信は変わらなければ 304. ログアウトはほかのサイトから受けない") {
+    val (_, app, _) = fixture()
+    for {
+      t <- login("秘密 守", "secret@keep.example.com")
+      cal <- primaryOf(t)
+      _ <- call(
+        t,
+        Method.POST,
+        s"/api/calendars/${cal.id}/public",
+        Some(PublicLinkReq(CalRole.View).asJson)
+      ).flatMap(json[CalendarDto])
+      _ <- call(
+        t,
+        Method.POST,
+        s"/api/calendars/${cal.id}/hooks",
+        Some(HookReq(HookKind.Url, "", "http://hooks.test/recv", HookEvent.all, true).asJson)
+      )
+        .flatMap(json[List[HookDto]])
+      ro <- call(
+        t,
+        Method.POST,
+        "/api/tokens",
+        Some(ApiTokenReq("参照", TokenScope.Read, None).asJson)
+      ).flatMap(json[ApiTokenCreated])
+      viaRo <- bearer(ro.token, Method.GET, "/api/calendars").flatMap(json[List[CalendarDto]])
+      _ = assertEquals(viaRo.find(_.id == cal.id).flatMap(_.publicLink), None)
+      hooksRo <- bearer(ro.token, Method.GET, s"/api/calendars/${cal.id}/hooks").flatMap(json[List[HookDto]])
+      _ = assertEquals(hooksRo.map(h => (h.url, h.secret)), List(("", "")))
+      mine <- primaryOf(t)
+      link = mine.publicLink.getOrElse(fail("no link"))
+      path = link.icsUrl.drop(apiCfg.publicUrl.length)
+      f1 <- app.run(Request[IO](Method.GET, Uri.unsafeFromString(path)))
+      etag = f1.headers.get(CIString("ETag")).map(_.head.value).getOrElse(fail("no etag"))
+      f2 <- app.run(Request[IO](
+        Method.GET,
+        Uri.unsafeFromString(path)
+      ).putHeaders(Header.Raw(CIString("If-None-Match"), etag)))
+      _ = assertEquals(f2.status, Status.NotModified)
+      _ <- call(t, Method.POST, "/api/events", Some(evAt(cal.id, "足した").asJson)).flatMap(json[EventDto])
+      f3 <- app.run(Request[IO](
+        Method.GET,
+        Uri.unsafeFromString(path)
+      ).putHeaders(Header.Raw(CIString("If-None-Match"), etag)))
+      _ = assertEquals(f3.status, Status.Ok)
+      out <- app.run(Request[IO](Method.POST, uri"/auth/logout").putHeaders(Cookie(RequestCookie("skuaka_session", t))))
+      _ = assertEquals(out.status, Status.Forbidden)
+    } yield ()
+  }
+
+  test("予定あり・なしのみの予定の詳細は、主催者をカレンダーの所有者にする（予定を入れた人を伏せる）") {
+    for {
+      a <- login("所有 一郎", "owner@busy.example.com")
+      c <- login("代理 二郎", "proxy@busy.example.com")
+      b <- login("同僚 三郎", "peer@busy.example.com")
+      cme <- meOf(c)
+      cal <- primaryOf(a)
+      _ <-
+        call(a, Method.POST, s"/api/calendars/${cal.id}/members", Some(MemberReq(cme.id.toString, CalRole.Edit).asJson))
+          .flatMap(json[List[MemberDto]])
+      e <- call(c, Method.POST, "/api/events", Some(evAt(cal.id, "代理で入れた").asJson)).flatMap(json[EventDto])
+      _ = assertEquals(e.organizer.name, "代理 二郎")
+      _ <- call(b, Method.POST, s"/api/team/calendars/${cal.id}").flatMap(json[CalendarDto])
+      seen <- call(b, Method.GET, s"/api/events/${e.id}").flatMap(json[EventDto])
+      _ = assert(seen.busy)
+      _ = assertEquals(seen.organizer.name, "所有 一郎")
     } yield ()
   }
 }

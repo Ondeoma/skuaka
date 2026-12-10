@@ -103,14 +103,14 @@ final class AuthRoutes(oidc: Option[OidcClient],
     }
   }
 
-  // ログアウト: セッションを消し、IdP にもログアウトを頼む（end_session_endpoint があれば）
+  // ログアウト: セッションを消し、IdP にもログアウトを頼む（end_session_endpoint があれば）. ほかのサイトからは受け付けない
   private def postAuthLogout(req: Request[IO]): IO[Response[IO]] =
-    sessions.revoke(req).flatMap {
+    ownSite(req)(sessions.revoke(req).flatMap {
       (idToken, c) =>
         OidcLoginFlow.logoutRedirect(oidc, idToken, cfg.publicUrl + "/", "/login?loggedOut=1").flatMap { to =>
           Ok(Json.obj("redirect" -> to.asJson)).map(_.addCookie(c))
         }
-    }
+    })
 
   // 開発用: 名前だけでログインする（DEV_LOGIN=true で OIDC を設定していないときだけ）
   private def postAuthDevLogin(req: Request[IO]): IO[Response[IO]] =

@@ -131,4 +131,10 @@ object Api extends sbirds.web.ApiBase {
     get[List[UUID]](
       s"/api/resources/availability?start=${enc(start)}&end=${enc(end)}" + exclude.fold("")(id => s"&exclude=$id")
     )
+
+  // ---------------------------------------------------------------- 利用者の管理（管理者）
+
+  def adminUsers(q: String): Future[List[AdminUserDto]] = get[List[AdminUserDto]]("/api/admin/users?q=" + enc(q))
+  def setUserDisabled(id: UUID, disabled: Boolean): Future[AdminUserDto] =
+    put[AdminUserDto](s"/api/admin/users/$id/disabled", UserDisabledReq(disabled).asJson)
 }

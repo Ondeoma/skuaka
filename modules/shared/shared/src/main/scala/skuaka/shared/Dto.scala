@@ -356,6 +356,18 @@ final case class ApiTokenDto(id: UUID,
                              lastUsedAt: Option[String],
                              oauthClient: Option[String] = None) derives Encoder.AsObject, Decoder
 
+/** 管理者が見る利用者（無効にした人も含む）. lastLoginAt は最後にログインした時刻（UTC の ISO 8601）. */
+final case class AdminUserDto(id: UUID,
+                              name: String,
+                              email: Option[String],
+                              admin: Boolean,
+                              disabled: Boolean,
+                              lastLoginAt: Option[String])
+  derives Encoder.AsObject, Decoder
+
+/** 利用者を無効にする・戻す. */
+final case class UserDisabledReq(disabled: Boolean) derives Encoder.AsObject, Decoder
+
 final case class ApiTokenReq(name: String, scope: String, expiresInDays: Option[Int]) derives Encoder.AsObject, Decoder
 
 /** 作ったときだけ token（秘密の値）を返す. */
@@ -408,7 +420,8 @@ object HookEvent {
 
 /**
  * カレンダーの通知先. url・secret は kind が url のときだけ返す（stui の受信 Webhook の URL は秘密の値なので返さない）.
- * owner は stui のチャンネルに投稿するときに連携を使う人. last は最後の送信.
+ * owner は stui のチャンネルに投稿するときに連携を使う人. createdBy は最後に送り先を決めた人. last は最後の送信.
+ * その人が共有から外れる・閲覧に下がると、通知先は止まる（送らない）.
  */
 final case class HookDto(id: UUID,
                          kind: String,
@@ -420,7 +433,8 @@ final case class HookDto(id: UUID,
                          channelId: Option[String],
                          channelName: Option[String],
                          owner: Option[UserBrief],
-                         last: Option[HookDeliveryDto])
+                         last: Option[HookDeliveryDto],
+                         createdBy: Option[UserBrief] = None)
   derives Encoder.AsObject, Decoder
 
 /** 通知先を作る・変える. url は stui_hook・url のとき（変えるときに空なら今の URL のまま）. channelId・channelName は stui のとき. */

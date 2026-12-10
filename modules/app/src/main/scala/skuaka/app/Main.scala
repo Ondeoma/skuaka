@@ -29,7 +29,7 @@ final case class AppConfig(port: Int,
                            skaka: Option[LinkConfig],
                            appSecret: Option[String],
                            icsSyncMinutes: Int = 60,
-                           icsAllowPrivate: Boolean = false,
+                           icsPolicy: NetGuard.Policy = NetGuard.Policy.publicOnly,
                            stui: Option[LinkConfig] = None,
                            hookPolicy: NetGuard.Policy = NetGuard.Policy.publicOnly,
                            webhookAllowHttp: Boolean = false)
@@ -98,9 +98,8 @@ object Main extends IOApp.Simple {
         notifier = new EventNotifier(events, users, push, stui, Some(hooks), cfg.api.publicUrl)
         // 外部のカレンダー（iCalendar の URL）の購読を定期的に読み直す.
         // 購読の URL は利用者が決めるので、確かめた IP にそのままつなぐクライアントで読む
-        icsPolicy = NetGuard.Policy.of(cfg.icsAllowPrivate)
-        icsHttp <- NetGuard.client(icsPolicy, timeout = 30.seconds).map(HttpClientTelemetry(_))
-        importer = new CalendarImporter(icsHttp, calendars, events, users, icsPolicy, cfg.icsSyncMinutes.minutes)
+        icsHttp <- NetGuard.client(cfg.icsPolicy, timeout = 30.seconds).map(HttpClientTelemetry(_))
+        importer = new CalendarImporter(icsHttp, calendars, events, users, cfg.icsPolicy, cfg.icsSyncMinutes.minutes)
         _ <- importer.loop.background
         // 定期処理を複数台のうち1ノードだけで動かすリース（ノードの名前は NODE_ID か、ホスト名と乱数）
         _ <- purgeLoop(users, events, new JobLock(xa, sbirds.http.Env.nodeId)).background

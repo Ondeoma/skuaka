@@ -56,9 +56,12 @@ object IcsParse {
     def param(k: String): Option[String] = params.get(k)
   }
 
+  private val controls = "[\\x00-\\x08\\x0B\\x0C\\x0E-\\x1F\\x7F]".r
+
   /** 折り返し（行頭の空白・タブ）を戻す. */
   def unfold(text: String): List[String] =
-    text.stripPrefix("﻿").replace(
+    // NUL などの制御文字（改行・タブを除く）は PostgreSQL の text に入らないので落とす
+    controls.replaceAllIn(text.stripPrefix("﻿"), "").replace(
       "\r\n",
       "\n"
     ).replace("\r", "\n").replaceAll("\n[ \t]", "").split('\n').toList.filter(_.nonEmpty)
@@ -163,7 +166,7 @@ object IcsParse {
     val (neg, body) = if s.startsWith("-") then (true, s.drop(1)) else (false, s.stripPrefix("+"))
     val weeks = "^P(\\d+)W$".r
     val d = body match {
-      case weeks(w) => Some(Duration.ofDays(w.toLong * 7))
+      case weeks(w) => Try(Duration.ofDays(Math.multiplyExact(w.toLong, 7L))).toOption
       case _ =>
         // java の Duration は日（D）までしか読めないので、日を時間に直してから読む
         val days = "^P(\\d+)D(.*)$".r
@@ -183,8 +186,14 @@ object IcsParse {
     def text(name: String): String = get(name).map(p => unescape(p.value).trim).getOrElse("")
   }
 
-  /** iCalendar の文字列を読む（VCALENDAR がなければ Left）. defaultZone は浮動の時刻と、タイムゾーンのない予定の繰り返しの基準. */
-  def parse(text: String, defaultZone: ZoneId): Either[String, ParsedCalendar] = {
+  /**
+   * iCalendar の文字列を読む（VCALENDAR がなければ Left）. defaultZone は浮動の時刻と、タイムゾーンのない予定の繰り返しの基準.
+   * 壊れた値で例外になっても Left にする（購読の読み直しで、ほかの購読を巻き込まないように）.
+   */
+  def parse(text: String, defaultZone: ZoneId): Either[String, ParsedCalendar] =
+    Try(parse0(text, defaultZone)).toEither.left.map(_ => "iCalendar（.ics）を読めませんでした").flatten
+
+  private def parse0(text: String, defaultZone: ZoneId): Either[String, ParsedCalendar] = {
     val lines = unfold(text)
     if !lines.exists(_.trim.equalsIgnoreCase("BEGIN:VCALENDAR")) then Left("iCalendar（.ics）の形式ではありません")
     else {
@@ -213,7 +222,9 @@ object IcsParse {
       }
       val raws = events.result()
       val zone = calZone.getOrElse(defaultZone)
-      val read = raws.take(MaxEvents).map(r => r -> event(r, zone))
+      // 1件ごとに読む（読めない予定・扱う範囲の外の予定は数えて飛ばす）
+      val read =
+        raws.take(MaxEvents).map(r => r -> Try(event(r, zone)).toOption.flatten.filter(e => Span.inRange(e._1.span)))
       val ok = read.collect { case (r, Some(e)) => (r, e) }
       // 繰り返しの一部の回の変更: 元の予定からその回を除く（取り消された回は除くだけ）
       val byMaster = ok.collect { case (_, (_, Some(master))) => master }.groupMap(_._1)(_._2)
@@ -287,11 +298,11 @@ object IcsParse {
   private def spanOf(start: When, end: Option[When], dur: Option[Duration]): Option[Span] = start match {
     case When.Date(s) =>
       val e = end.collect { case When.Date(d) => d.minusDays(1) }
-        .orElse(dur.map(d => s.plusDays(math.max(1L, d.toDays) - 1)))
+        .orElse(dur.flatMap(d => Try(s.plusDays(math.max(1L, d.toDays) - 1)).toOption))
         .getOrElse(s)
       Some(Span.AllDay(s, if e.isBefore(s) then s else e))
     case When.At(s, _) =>
-      val e = end.collect { case When.At(i, _) => i }.orElse(dur.map(s.plus)).getOrElse(s)
+      val e = end.collect { case When.At(i, _) => i }.orElse(dur.flatMap(d => Try(s.plus(d)).toOption)).getOrElse(s)
       Some(Span.Timed(s, if e.isBefore(s) then s else e))
   }
 

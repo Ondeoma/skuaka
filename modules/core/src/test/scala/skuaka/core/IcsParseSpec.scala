@@ -205,4 +205,37 @@ class IcsParseSpec extends munit.FunSuite {
       (src.uid, src.title, src.description, src.span, tokyo, src.rule, src.exdates)
     )
   }
+
+  test("壊れた値（あふれる DURATION・NUL などの制御文字・範囲の外の日付）で例外にならない") {
+    val text = List(
+      "BEGIN:VCALENDAR",
+      "BEGIN:VEVENT",
+      "UID:a",
+      "DTSTART:20261201T010000Z",
+      "DURATION:P99999999999999999999W",
+      "SUMMARY:週があふれる",
+      "END:VEVENT",
+      "BEGIN:VEVENT",
+      "UID:b",
+      "DTSTART:20261201T010000Z",
+      "DURATION:P9999999999999D",
+      "SUMMARY:日があふれる",
+      "END:VEVENT",
+      "BEGIN:VEVENT",
+      "UID:c",
+      "DTSTART:99991201T010000Z",
+      "SUMMARY:遠い未来",
+      "END:VEVENT",
+      "BEGIN:VEVENT",
+      "UID:d",
+      "DTSTART:20261201T010000Z",
+      "SUMMARY:題\u0000名\u0007",
+      "END:VEVENT",
+      "END:VCALENDAR"
+    ).mkString("\r\n")
+    val p = IcsParse.parse(text, tokyo).fold(e => fail(e), identity)
+    assertEquals(p.events.map(_.title).sorted, List("日があふれる", "週があふれる", "題名").sorted)
+    assertEquals(p.skipped, 1)
+    assert(IcsParse.duration("P99999999999999999999W").isEmpty)
+  }
 }

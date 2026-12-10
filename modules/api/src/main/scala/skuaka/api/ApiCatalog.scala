@@ -79,10 +79,10 @@ object ApiCatalog {
     Endpoint(
       "POST",
       "/api/resources",
-      "会議室・備品を登録する（管理者） {kind: room|equipment, name, description?, location?（置き場所）, capacity?（定員）, color?, active?}"
+      "会議室・備品を登録する（管理者. 画面からだけ） {kind: room|equipment, name, description?, location?（置き場所）, capacity?（定員）, color?, active?}"
     ),
-    Endpoint("PUT", "/api/resources/{resourceId}", "会議室・備品を変える（管理者. 項目は登録と同じ. active=false で予約の受付を止める）"),
-    Endpoint("DELETE", "/api/resources/{resourceId}", "会議室・備品を消す（管理者. 入っていた予約は外れる）"),
+    Endpoint("PUT", "/api/resources/{resourceId}", "会議室・備品を変える（管理者. 画面からだけ. 項目は登録と同じ. active=false で予約の受付を止める）"),
+    Endpoint("DELETE", "/api/resources/{resourceId}", "会議室・備品を消す（管理者. 画面からだけ. 入っていた予約は外れる）"),
     Endpoint(
       "GET",
       "/api/resources/bookings?from=yyyy-MM-dd&to=yyyy-MM-dd&tz=&resource=",

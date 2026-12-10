@@ -10,9 +10,8 @@ import skuaka.db.*
 import skuaka.shared.*
 
 import java.time.temporal.ChronoUnit
-import java.time.{Instant, LocalDate, ZoneId}
+import java.time.{Instant, ZoneId}
 import java.util.UUID
-import scala.util.Try
 
 /** 確認済みの予定の入力. */
 final case class EventInput(calendarId: UUID,
@@ -29,6 +28,9 @@ final case class EventInput(calendarId: UUID,
                             resources: Option[List[UUID]] = None)
 
 object EventRoutes {
+
+  /** 1つの繰り返しから除ける回の数. */
+  val MaxExdates = 1000
 
   def canEdit(role: Option[String]): Boolean = role.exists(r => CalRole.rank(r) >= CalRole.rank(CalRole.Edit))
 
@@ -86,7 +88,7 @@ final class EventRoutes(events: EventStore,
   // 期間の予定（繰り返しは展開して1回ずつ）. from・to は表示のタイムゾーンでの日付（to は含まない）
   private def getEvents(req: Request[IO]): IO[Response[IO]] =
     authed(req) { u =>
-      val view = zoneOf(req, u)
+      val view = viewZone(req, u)
       period(req, view)((from, to) => events.window(u.id, from, to).flatMap(vs => Ok(expand(vs, from, to, view))))
     }
 
@@ -96,7 +98,7 @@ final class EventRoutes(events: EventStore,
 
   private def getPublicEvents(req: Request[IO], token: String): IO[Response[IO]] =
     publicCal(token) { c =>
-      val view = param(req, "tz").flatMap(Time.zone).getOrElse(ZoneId.of("Asia/Tokyo"))
+      val view = param(req, "tz").flatMap(Time.zone).getOrElse(RouteSupport.DefaultZone)
       period(req, view)((from, to) =>
         events.calendarWindow(c.id, from, to).flatMap(rs => Ok(expand(rs.map(asPublic(c, _)), from, to, view)))
       )
@@ -113,7 +115,7 @@ final class EventRoutes(events: EventStore,
   // 探す（繰り返しの予定は、これから先の最初の回. なければ最初の回）
   private def getEventsSearch(req: Request[IO]): IO[Response[IO]] =
     authed(req) { u =>
-      val view = zoneOf(req, u)
+      val view = viewZone(req, u)
       val now = Instant.now()
       param(req, "q").fold(Ok(List.empty[OccurrenceDto])) { q =>
         events.search(u.id, q, 100).flatMap { vs =>
@@ -149,7 +151,7 @@ final class EventRoutes(events: EventStore,
     authed(req) { u =>
       body[EventReq](req)(r =>
         valid(check(r)) { in =>
-          writable(u, in.calendarId)(bookable(in.resources, Nil) {
+          writable(u, in.calendarId)(belowLimit(in.calendarId)(bookable(in.resources, Nil) {
             val id = UUID.randomUUID()
             val guests = in.attendees.filterNot(_ == u.id)
             Telemetry.span("event.create", "calendar.id" -> in.calendarId.toString)(
@@ -166,10 +168,16 @@ final class EventRoutes(events: EventStore,
                   )
               )
             )
-          })
+          }))
         }
       )
     }
+
+  /** カレンダーの予定の数が上限より少なければ f. */
+  private def belowLimit(calendarId: UUID)(f: => IO[Response[IO]]): IO[Response[IO]] =
+    events.count(calendarId).flatMap(n =>
+      if n < EventStore.MaxEventsPerCalendar then f else err(ErrorCode.EventLimitReached)
+    )
 
   // 変更. 繰り返しの予定は scope（this: この予定だけ / following: これ以降 / all: すべて）と occurrence（その回の元の開始）を付ける
   private def putEvent(req: Request[IO], id: UUID): IO[Response[IO]] =
@@ -179,70 +187,82 @@ final class EventRoutes(events: EventStore,
           editable(u, id) { v =>
             writable(u, in.calendarId) {
               val m = v.row
-              val guests = in.attendees.filterNot(g => m.organizerId.contains(g))
-              Telemetry.span(
-                "event.update",
-                "event.id" -> m.id.toString,
-                "scope" -> scopeOf(req, m)
-              )((events.attendees(m.id), resources.idsFor(m.id)).tupled.flatMap { (before, held) =>
-                bookable(in.resources, held) {
-                  // 前からのゲストには知らせない（新しく加えた人だけ）
-                  val added = guests.filterNot(before.map(_.user.id).toSet)
-                  def done(target: UUID) = Metrics.count("skuaka.events.updated", "scope" -> scopeOf(req, m)) *>
-                    invite(u, target, added) *>
-                    // 別のカレンダーへ移したら、元のカレンダーの通知先には「削除」として知らせる
-                    IO.whenA(in.calendarId != m.calendarId)(announceRow(u, HookEvent.Deleted, m, scopeParam(req, m))) *>
-                    announce(u, HookEvent.Updated, target, scopeParam(req, m))
-                  cut(req, m) match {
-                    case Some(rest) =>
-                      // 切った回から新しい予定にする（「この予定」は1回だけ）
-                      val newId = UUID.randomUUID()
-                      val next = if param(req, "scope").contains(EditScope.This) then in.copy(recurrence = None) else in
-                      booked(u)(events.split(
-                        rest,
-                        row(newId, m.organizerId, next, Nil, 1),
-                        guests,
-                        in.resources.getOrElse(held)
-                      ))(_ =>
-                        done(newId) *>
-                          attachMeeting(u, newId, r.withMeeting).flatMap(respondEvent(u, newId, _))
-                      )
-                    case None =>
-                      val span = (m.recurrence, param(req, "occurrence"), in.recurrence) match {
-                        case (Some(_), Some(k), Some(_)) => rebase(m, k, in)
-                        case _ => in.span
-                      }
-                      val next = in.copy(span = span)
-                      // 開始や繰り返しが変わったら、除いた回は意味がなくなるので捨てる
-                      val keep =
-                        if span.key == m.span.key && in.recurrence.map(_.toRrule) == m.rrule then m.exdates else Nil
-                      booked(u)(events.update(
-                        row(m.id, m.organizerId, next, keep, m.version),
-                        Some(guests),
-                        in.version,
-                        in.resources
-                      ))(ok =>
-                        if ok then
-                          done(m.id) *> syncMeeting(u, m) *>
-                            attachMeeting(u, m.id, r.withMeeting).flatMap(respondEvent(u, m.id, _))
-                        else err(ErrorCode.EventUpdateConflict)
-                      )
+              valid(cut(req, m)) { rest =>
+                Telemetry.span(
+                  "event.update",
+                  "event.id" -> m.id.toString,
+                  "scope" -> scopeOf(req, m)
+                )((events.attendees(m.id), resources.idsFor(m.id)).tupled.flatMap { (before, held) =>
+                  bookable(in.resources, held) {
+                    val guests = in.attendees.filterNot(g => m.organizerId.contains(g))
+                    // 前からのゲストには知らせない（新しく加えた人だけ）
+                    val added = guests.filterNot(before.map(_.user.id).toSet)
+                    def done(target: UUID) = Metrics.count("skuaka.events.updated", "scope" -> scopeOf(req, m)) *>
+                      invite(u, target, added) *>
+                      // 別のカレンダーへ移したら、元のカレンダーの通知先には「削除」として知らせる
+                      IO.whenA(in.calendarId != m.calendarId)(announceRow(
+                        u,
+                        HookEvent.Deleted,
+                        m,
+                        scopeParam(req, m)
+                      )) *>
+                      announce(u, HookEvent.Updated, target, scopeParam(req, m))
+                    rest match {
+                      case Some(cutRow) => splitAt(req, u, r, in, m, cutRow, guests, held)(done)
+                      case None => updateWhole(req, u, r, in, m, guests)(done)
+                    }
                   }
-                }
-              })
+                })
+              }
             }
           }
         }
       )
     }
 
+  /** 繰り返しを切った回から新しい予定にする（「この予定」は1回だけ）. cutRow は切った後の元の予定. */
+  private def splitAt(req: Request[IO],
+                      u: User,
+                      r: EventReq,
+                      in: EventInput,
+                      m: EventRow,
+                      cutRow: EventRow,
+                      guests: List[UUID],
+                      held: List[UUID])(done: UUID => IO[Unit]): IO[Response[IO]] = {
+    val newId = UUID.randomUUID()
+    val next = if param(req, "scope").contains(EditScope.This) then in.copy(recurrence = None) else in
+    booked(u)(events.split(cutRow, row(newId, m.organizerId, next, Nil, 1), guests, in.resources.getOrElse(held)))(_ =>
+      done(newId) *> attachMeeting(u, newId, r.withMeeting).flatMap(respondEvent(u, newId, _))
+    )
+  }
+
+  /** 予定そのもの（繰り返しならすべての回）を変える. */
+  private def updateWhole(req: Request[IO], u: User, r: EventReq, in: EventInput, m: EventRow, guests: List[UUID])(
+    done: UUID => IO[Unit]): IO[Response[IO]] = {
+    val span = (m.recurrence, param(req, "occurrence"), in.recurrence) match {
+      case (Some(_), Some(k), Some(_)) => rebase(m, k, in)
+      case _ => in.span
+    }
+    val next = in.copy(span = span)
+    // 開始や繰り返しが変わったら、除いた回は意味がなくなるので捨てる
+    val keep = if span.key == m.span.key && in.recurrence.map(_.toRrule) == m.rrule then m.exdates else Nil
+    booked(u)(events.update(row(m.id, m.organizerId, next, keep, m.version), Some(guests), in.version, in.resources))(
+      ok =>
+        if ok then
+          done(m.id) *> syncMeeting(u, m) *> attachMeeting(u, m.id, r.withMeeting).flatMap(respondEvent(u, m.id, _))
+        else err(ErrorCode.EventUpdateConflict)
+    )
+  }
+
   private def deleteEvent(req: Request[IO], id: UUID): IO[Response[IO]] =
     authed(req) { u =>
       editable(u, id)(v =>
-        Telemetry.span("event.delete", "event.id" -> id.toString, "scope" -> scopeOf(req, v.row))(
-          cut(req, v.row).fold(events.delete(id))(events.update(_, None, None, recheck = false).void) *>
-            Metrics.count("skuaka.events.deleted", "scope" -> scopeOf(req, v.row)) *>
-            announceRow(u, HookEvent.Deleted, v.row, scopeParam(req, v.row)) *> NoContent()
+        valid(cut(req, v.row))(rest =>
+          Telemetry.span("event.delete", "event.id" -> id.toString, "scope" -> scopeOf(req, v.row))(
+            rest.fold(events.delete(id))(events.update(_, None, None, recheck = false).void) *>
+              Metrics.count("skuaka.events.deleted", "scope" -> scopeOf(req, v.row)) *>
+              announceRow(u, HookEvent.Deleted, v.row, scopeParam(req, v.row)) *> NoContent()
+          )
         )
       )
     }
@@ -268,11 +288,13 @@ final class EventRoutes(events: EventStore,
   private def deleteEventRsvp(req: Request[IO], id: UUID): IO[Response[IO]] =
     authed(req)(u => events.leave(id, u.id) *> NoContent())
 
+  /** 予定あり・なしのみの予定は、主催者もカレンダーの所有者にする（予定を入れた人を伏せる. 公開リンクと同じ）. */
   private def eventDto(v: VisibleEvent): IO[EventDto] = {
     val r = v.row
+    val organizer = if v.busy then calendars.ownerOf(r.calendarId) else IO.pure(r.organizerId)
     (
       if v.busy then IO.pure(Nil) else events.attendees(r.id),
-      r.organizerId.flatTraverse(users.find),
+      organizer.flatMap(_.flatTraverse(users.find)),
       if v.busy then IO.pure(Nil) else resources.forEvent(r.id)
     ).mapN { (as, org, rs) =>
       eventDtoOf(
@@ -410,6 +432,7 @@ final class EventRoutes(events: EventStore,
       zone <- Time.zone(r.timezone).toRight("タイムゾーンが正しくありません")
       color <- r.color.filter(_.nonEmpty).traverse(Check.color)
       rec <- r.recurrence.traverse(_.valid)
+      _ <- Either.cond(rec.forall(Expand.hasOccurrence(span, zone, _)), (), "繰り返しに当たる日がありません")
       rem <- Either.cond(
         r.reminders.forall(m => m >= 0 && m <= Reminders.MaxMinutes),
         Reminders.normalize(r.reminders),
@@ -433,32 +456,22 @@ final class EventRoutes(events: EventStore,
       r.resources.map(_.distinct)
     )
 
-  private def row(id: UUID, organizer: Option[UUID], in: EventInput, exdates: List[String], version: Int): EventRow = {
-    val (sa, ea, sd, ed) = in.span match {
-      case Span.Timed(s, e) => (Some(s), Some(e), None, None)
-      case Span.AllDay(s, e) => (None, None, Some(s), Some(e))
-    }
-    EventRow(
+  private def row(id: UUID, organizer: Option[UUID], in: EventInput, exdates: List[String], version: Int): EventRow =
+    EventRow.of(
       id,
       in.calendarId,
       organizer,
       in.title,
       in.description,
       in.location,
-      in.span.isInstanceOf[Span.AllDay],
-      sa,
-      ea,
-      sd,
-      ed,
-      in.zone.getId,
+      in.span,
+      in.zone,
       in.color,
       in.recurrence.map(_.toRrule),
       exdates,
       in.reminders,
-      version,
-      Instant.now()
+      version
     )
-  }
 
   /** 予定を書き込めるカレンダーか. */
   private def writable(u: User, calendarId: UUID)(f: => IO[Response[IO]]): IO[Response[IO]] =
@@ -490,13 +503,24 @@ final class EventRoutes(events: EventStore,
   /**
    * 繰り返しの予定を、指定した回のところで切る（「この予定」はその回を除き、「これ以降」はその前の日で繰り返しを終える）.
    * 切った後の元の予定を返す（「すべて」・繰り返しでない予定・最初の回からの「これ以降」は None. 予定そのものを扱う）.
+   * 回の指定が読めなければ Left.
    */
-  private def cut(req: Request[IO], m: EventRow): Option[EventRow] =
+  private def cut(req: Request[IO], m: EventRow): Either[String, Option[EventRow]] =
     (m.recurrence, param(req, "scope").getOrElse(EditScope.All), param(req, "occurrence")) match {
-      case (Some(_), EditScope.This, Some(k)) => Some(m.copy(exdates = (m.exdates :+ k).distinct))
-      case (Some(rule), EditScope.Following, Some(k)) if k != m.span.key =>
-        Some(m.copy(rrule = Some(Expand.endBefore(m.span, m.zone, rule, k).toRrule)))
-      case _ => None
+      case (Some(rule), scope @ (EditScope.This | EditScope.Following), Some(k)) =>
+        // その回のキーは、繰り返しの回として読めるものだけを、読み直した形で使う（好きな文字列を exdates に足させない）
+        Expand.occurrence(m.span, m.zone, k).map(_.key).toRight("繰り返しの回（occurrence）が正しくありません").flatMap {
+          key =>
+            if scope == EditScope.This then
+              Either.cond(
+                m.exdates.contains(key) || m.exdates.size < EventRoutes.MaxExdates,
+                Some(m.copy(exdates = (m.exdates :+ key).distinct)),
+                s"1つの繰り返しから除ける回は ${EventRoutes.MaxExdates} 回までです"
+              )
+            else if key == m.span.key then Right(None)
+            else Right(Some(m.copy(rrule = Some(Expand.endBefore(m.span, m.zone, rule, key).toRrule))))
+        }
+      case _ => Right(None)
     }
 
   // ---------------------------------------------------------------- 会議室・備品の予約
@@ -526,10 +550,5 @@ final class EventRoutes(events: EventStore,
         }
       case Left(e) => IO.raiseError(e)
     }
-
-  private def zoneOf(req: Request[IO], u: User): ZoneId =
-    param(req, "tz").flatMap(Time.zone).orElse(Time.zone(u.timezone)).getOrElse(ZoneId.of("Asia/Tokyo"))
-
-  private def date(s: Option[String]): Option[LocalDate] = s.flatMap(x => Try(LocalDate.parse(x)).toOption)
 
 }

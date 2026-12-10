@@ -14,13 +14,19 @@ final class SessionAuth(users: UserStore, cfg: ApiConfig) {
 
   private val cookie = new SessionCookie(cfg.cookieName, cfg.cookieSecure, cfg.sessionTtl)
 
+  /** API トークンを使えるのは、持ち主がこの間に IdP からログインしているときだけ（ApiConfig.tokenLoginDays）. */
+  private val loginWithin =
+    Option.when(cfg.tokenLoginDays > 0)(java.time.Duration.ofDays(cfg.tokenLoginDays.toLong))
+
   /** Bearer の値（API トークンの形のものだけ）. */
   def bearer(req: Request[IO]): Option[String] = HttpParts.bearer(req).map(_.trim)
 
   def fromRequest(req: Request[IO]): IO[Option[Principal]] =
     bearer(req) match {
       case Some(t) if ApiKeys.looksLike(t) =>
-        users.findToken(Crypto.sha256(t), Instant.now()).map(_.map((u, id, scope) => Principal(u, Some(id -> scope))))
+        users.findToken(Crypto.sha256(t), Instant.now(), loginWithin).map(_.map((u, id, scope) =>
+          Principal(u, Some(id -> scope))
+        ))
       case Some(_) => IO.pure(None)
       case None =>
         cookie.token(req).filter(_.nonEmpty) match {

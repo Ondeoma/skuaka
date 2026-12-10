@@ -81,9 +81,6 @@ final class ResourceStore(xa: Transactor[IO]) extends TxStore(xa) {
     tx((fr"select" ++ cols ++ fr"from resource r" ++ (if all then Fragment.empty else fr"where r.active") ++
       fr"order by r.kind = 'equipment', r.name, r.id").query[ResourceDto].to[List])
 
-  def get(id: UUID): IO[Option[ResourceDto]] =
-    tx((fr"select" ++ cols ++ fr"from resource r where r.id = $id").query[ResourceDto].option)
-
   def find(ids: List[UUID]): IO[List[ResourceDto]] =
     if ids.isEmpty then IO.pure(Nil)
     else

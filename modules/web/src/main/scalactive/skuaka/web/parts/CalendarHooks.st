@@ -91,6 +91,8 @@ def target(h: HookDto): String = h.kind match {
   case HookKind.StuiHook => "受信 Webhook"
   case _ => h.url
 }
+/** 送り先を決めた人（その人が共有から外れる・閲覧に下がると、通知先は止まる）. */
+def byText(h: HookDto): String = h.createdBy.fold("")(b => s"設定: ${b.name} さん")
 def eventsText(h: HookDto): String = h.events.map(e => HookEvent.label(e).takeWhile(_ != '（')).mkString("・")
 def status(d: HookDeliveryDto): String =
   if (d.done) "✓ 送りました"
@@ -106,13 +108,13 @@ val events: List[String] = HookEvent.all
   <div>
     <h3>通知先</h3>
     <p class="muted small">このカレンダーの予定のリマインダー（予定に付けた通知の時刻）と、予定の追加・変更・削除を、
-      {{ AppNames.of("stui") }} のチャンネルや Webhook に送ります。</p>
+      {{ AppNames.of("stui") }} のチャンネルや Webhook に送ります。設定した人が共有から外れたり閲覧だけに下がったりすると、その通知先は止まります。</p>
     <div v-for="h in s.hooks" :key="h.id" class="hook">
       <div class="row">
         <div class="grow">
           <div><b>{{ h.name }}</b> <span class="muted small">{{ kindLabel(h.kind) }}</span><span v-if="!h.enabled" class="muted small">（止めています）</span></div>
           <div class="small target">{{ target(h) }}</div>
-          <div class="muted small">{{ eventsText(h) }}</div>
+          <div class="muted small">{{ eventsText(h) }}<span v-if="h.createdBy.isDefined">　{{ byText(h) }}</span></div>
           <div :class='if (lastBad(h)) "small error" else "small muted"'>最後の送信: {{ lastText(h) }}</div>
         </div>
         <div class="row btns">

@@ -35,8 +35,8 @@ final case class CalendarRow(id: UUID,
   def writable: Boolean = CalRole.rank(role) >= CalRole.rank(CalRole.Edit) && !subscribed
 }
 
-/** 読みに行く購読（カレンダー・所有者・URL）. */
-final case class Subscription(calendarId: UUID, ownerId: UUID, url: String)
+/** 読みに行く購読（カレンダー・所有者・URL・前に読んだときの ETag か Last-Modified）. */
+final case class Subscription(calendarId: UUID, ownerId: UUID, url: String, validator: Option[String] = None)
 
 /** チームに公開されたカレンダー（自分の一覧に入っているか）. */
 final case class TeamCalendarRow(id: UUID,
@@ -47,6 +47,12 @@ final case class TeamCalendarRow(id: UUID,
                                  primary: Boolean,
                                  access: String,
                                  added: Boolean)
+
+object CalendarStore {
+
+  /** 1人が持てるカレンダーの数（購読したものを含む）. */
+  val MaxOwned = 100
+}
 
 /** カレンダー・共有の相手・表示の設定. */
 final class CalendarStore(xa: Transactor[IO], users: UserStore) extends TxStore(xa) {
@@ -92,12 +98,15 @@ final class CalendarStore(xa: Transactor[IO], users: UserStore) extends TxStore(
     sql"""update calendar set source_synced_at = now() where id in (
             select id from calendar where source_url is not null and (source_synced_at is null or source_synced_at < $before)
             order by source_synced_at nulls first limit $limit for update skip locked)
-          returning id, owner_id, source_url""".query[Subscription].to[List]
+          returning id, owner_id, source_url, source_etag""".query[Subscription].to[List]
   )
 
-  /** 購読を読んだ結果（失敗の理由. 成功なら None）. */
-  def setSynced(id: UUID, error: Option[String]): IO[Unit] =
-    tx(sql"update calendar set source_synced_at = now(), source_error = $error where id = $id".update.run.void)
+  /** 購読を読んだ結果（失敗の理由. 成功なら None）. validator は次に読むときの ETag・Last-Modified（失敗のときは前のまま）. */
+  def setSynced(id: UUID, error: Option[String], validator: Option[String] = None): IO[Unit] =
+    tx(
+      sql"""update calendar set source_synced_at = now(), source_error = $error,
+             source_etag = case when $error is null then $validator else source_etag end where id = $id""".update.run.void
+    )
 
   def list(uid: UUID): IO[List[CalendarRow]] = tx(
     (fr"select" ++ cols ++ fr"""from calendar c join calendar_member m on m.calendar_id = c.id and m.user_id = $uid
@@ -108,6 +117,9 @@ final class CalendarStore(xa: Transactor[IO], users: UserStore) extends TxStore(
   def get(uid: UUID, id: UUID): IO[Option[CalendarRow]] = tx((fr"select" ++ cols ++
     fr"from calendar c join calendar_member m on m.calendar_id = c.id and m.user_id = $uid where c.id = $id and" ++
     Member.active("c", "m")).query[CalendarRow].option)
+
+  /** カレンダーの所有者. */
+  def ownerOf(id: UUID): IO[Option[UUID]] = tx(sql"select owner_id from calendar where id = $id".query[UUID].option)
 
   def owners(ids: List[UUID]): IO[Map[UUID, UserBrief]] = tx(users.briefs(ids))
 
@@ -134,13 +146,25 @@ final class CalendarStore(xa: Transactor[IO], users: UserStore) extends TxStore(
       ).to[List]
   )
 
+  /** 共有する・権限を変える. 変更の権限より下にしたら、その人が設定した通知先を止める（HookStore.disableFor）. */
   def setMember(id: UUID, uid: UUID, role: String): IO[Unit] = tx(
     sql"""insert into calendar_member (calendar_id, user_id, role) values ($id, $uid, $role)
-          on conflict (calendar_id, user_id) do update set role = excluded.role where calendar_member.role <> 'owner'""".update.run.void
+          on conflict (calendar_id, user_id) do update set role = excluded.role where calendar_member.role <> 'owner'""".update.run *>
+      HookStore.disableFor(uid, Some(id)).whenA(CalRole.rank(role) < CalRole.rank(CalRole.Edit))
   )
 
+  /** 共有から外す（所有者は外せない）. その人が設定した通知先も止める. */
   def removeMember(id: UUID, uid: UUID): IO[Unit] =
-    tx(sql"delete from calendar_member where calendar_id = $id and user_id = $uid and role <> 'owner'".update.run.void)
+    tx(
+      sql"delete from calendar_member where calendar_id = $id and user_id = $uid and role <> 'owner'".update.run.flatMap(
+        n => HookStore.disableFor(uid, Some(id)).whenA(n > 0)
+      )
+    )
+
+  /** 持っているカレンダーの数と、そのうち URL を購読したものの数（作る数の上限を確かめる）. */
+  def ownedCounts(uid: UUID): IO[(Int, Int)] = tx(
+    sql"select count(*)::int, count(source_url)::int from calendar where owner_id = $uid".query[(Int, Int)].unique
+  )
 
   /**
    * ほかの人がチームに公開しているカレンダー. q は持ち主の名前・メールアドレスかカレンダーの名前（空ならすべて）.
@@ -187,10 +211,10 @@ final class CalendarStore(xa: Transactor[IO], users: UserStore) extends TxStore(
 
   def stopPublic(id: UUID): IO[Unit] = tx(sql"update calendar set public_token = null where id = $id".update.run.void)
 
-  /** 公開リンクの秘密の値からカレンダー（持ち主はメールアドレスを除く）. */
+  /** 公開リンクの秘密の値からカレンダー（持ち主はメールアドレスを除く. 持ち主が無効にされていれば見せない）. */
   def byPublicToken(token: String): IO[Option[PublicCalendarDto]] = tx(
     sql"""select c.id, c.name, c.description, c.color, u.id, u.name, c.public_access from calendar c join app_user u on u.id = c.owner_id
-          where c.public_token = $token"""
+          where c.public_token = $token and not u.disabled"""
       .query[(UUID, String, String, String, UUID, String, String)].map((i, n, d, c, ui, un, a) =>
         PublicCalendarDto(i, n, d, c, UserBrief(ui, un, None, None), a)
       )

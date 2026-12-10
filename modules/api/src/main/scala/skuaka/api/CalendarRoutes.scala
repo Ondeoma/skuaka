@@ -39,7 +39,8 @@ final class CalendarRoutes(calendars: CalendarStore,
 
   private def postCalendarImport(req: Request[IO], id: UUID): IO[Response[IO]] =
     withCalendar(req, id, CalRole.Edit) {
-      (u, c) =>
+      (p, c) =>
+        val u = p.user
         if c.subscribed then err(ErrorCode.ImportIntoSubscribedCalendar)
         else
           withImporter { im =>
@@ -74,58 +75,78 @@ final class CalendarRoutes(calendars: CalendarStore,
     case req @ POST -> Root / "api" / "team" / "calendars" / UuidVar(id) => postTeamCalendar(req, id)
     case req @ POST -> Root / "api" / "calendars" / UuidVar(id) / "public" => postCalendarPublic(req, id)
     case req @ DELETE -> Root / "api" / "calendars" / UuidVar(id) / "public" => deleteCalendarPublic(req, id)
-    case GET -> Root / "ics" / file if file.endsWith(".ics") => getIcsFeed(file)
+    case req @ GET -> Root / "ics" / file if file.endsWith(".ics") => getIcsFeed(req, file)
   }
 
   private def getCalendars(req: Request[IO]): IO[Response[IO]] =
-    authed(req)(u => calendars.list(u.id).flatMap(dtos).flatMap(Ok(_)))
+    authedBy(req)(p => calendars.list(p.user.id).flatMap(dtos(p, _)).flatMap(Ok(_)))
 
   private def postCalendars(req: Request[IO]): IO[Response[IO]] =
-    authed(req)(u =>
-      body[CalendarReq](req)(r => valid(checkReq(r))(ok => calendars.create(u.id, ok).flatMap(one(u, _))))
+    authedBy(req)(p =>
+      body[CalendarReq](req)(r =>
+        valid(checkReq(r))(ok => canOwnMore(p.user)(calendars.create(p.user.id, ok).flatMap(one(p, _))))
+      )
     )
 
   // iCalendar の URL を購読する（読めたらカレンダーを作る. 予定は読み取りだけで、定期的に読み直す）
   private def postCalendarsSubscribe(req: Request[IO]): IO[Response[IO]] =
-    authed(req)(u =>
+    authedBy(req)(p =>
       body[SubscribeReq](req)(r =>
-        withImporter(_.subscribe(u, r).flatMap(_.fold(err(ErrorCode.SubscribeFailed, _), one(u, _))))
+        canOwnMore(p.user, subscribing = true)(
+          withImporter(_.subscribe(p.user, r).flatMap(_.fold(err(ErrorCode.SubscribeFailed, _), one(p, _))))
+        )
       )
     )
 
-  // 購読を今すぐ読み直す（所有者だけ）
+  /** 1人が持てるカレンダー（CalendarStore.MaxOwned）・購読（CalendarImporter.MaxSubscriptions）の数より少なければ f. */
+  private def canOwnMore(u: User, subscribing: Boolean = false)(f: => IO[Response[IO]]): IO[Response[IO]] =
+    calendars.ownedCounts(u.id).flatMap {
+      case (all, _) if all >= CalendarStore.MaxOwned =>
+        err(ErrorCode.CalendarLimitReached, s"持てるカレンダーは1人 ${CalendarStore.MaxOwned} 個までです")
+      case (_, subs) if subscribing && subs >= CalendarImporter.MaxSubscriptions =>
+        err(ErrorCode.SubscriptionLimitReached, s"購読できるのは1人 ${CalendarImporter.MaxSubscriptions} 件までです")
+      case _ => f
+    }
+
+  // 購読を今すぐ読み直す（所有者だけ. 前に読んでから少しの間は断る）
   private def postCalendarSync(req: Request[IO], id: UUID): IO[Response[IO]] =
     withCalendar(req, id, CalRole.Owner) {
-      (u, c) =>
+      (p, c) =>
         (c.sourceUrl, importer) match {
           case (Some(url), Some(im)) =>
-            im.sync(Subscription(id, c.ownerId, url)).flatMap(_.fold(
-              e => err(ErrorCode.SubscriptionRefreshFailed, s"読み直せませんでした: $e"),
-              _ => one(u, id)
-            ))
+            IO.realTimeInstant.flatMap { now =>
+              if !im.canSyncNow(c, now) then err(ErrorCode.SubscriptionSyncTooSoon)
+              else
+                im.sync(Subscription(id, c.ownerId, url)).flatMap(_.fold(
+                  e => err(ErrorCode.SubscriptionRefreshFailed, s"読み直せませんでした: $e"),
+                  _ => one(p, id)
+                ))
+            }
           case _ => err(ErrorCode.CalendarNotSubscribed)
         }
     }
 
   private def putCalendar(req: Request[IO], id: UUID): IO[Response[IO]] =
-    withCalendar(req, id, CalRole.Owner)((u, _) =>
-      body[CalendarReq](req)(r => valid(checkReq(r))(ok => calendars.update(id, ok) *> one(u, id)))
+    withCalendar(req, id, CalRole.Owner)((p, _) =>
+      body[CalendarReq](req)(r => valid(checkReq(r))(ok => calendars.update(id, ok) *> one(p, id)))
     )
 
   // 自分だけの表示の設定（色・表示するか）
   private def patchCalendarPrefs(req: Request[IO], id: UUID): IO[Response[IO]] =
     withCalendar(req, id, CalRole.Busy) {
-      (u, _) =>
-        body[CalendarPrefReq](req) { p =>
-          valid(p.color.filter(_.nonEmpty).traverse(Check.color))(_ => calendars.setPrefs(u.id, id, p) *> one(u, id))
+      (p, _) =>
+        body[CalendarPrefReq](req) { r =>
+          valid(r.color.filter(_.nonEmpty).traverse(Check.color))(_ =>
+            calendars.setPrefs(p.user.id, id, r) *> one(p, id)
+          )
         }
     }
 
   // 所有者は削除（予定もすべて消える）、ほかの人は共有から抜ける（チームに公開されたものは一覧から外す）
   private def deleteCalendar(req: Request[IO], id: UUID): IO[Response[IO]] =
     withCalendar(req, id, CalRole.Busy) {
-      (u, c) =>
-        if c.role != CalRole.Owner then calendars.removeMember(id, u.id) *> NoContent()
+      (p, c) =>
+        if c.role != CalRole.Owner then calendars.removeMember(id, p.user.id) *> NoContent()
         else if c.primary then err(ErrorCode.PrimaryCalendarNotDeletable)
         else calendars.delete(id) *> NoContent()
     }
@@ -135,13 +156,13 @@ final class CalendarRoutes(calendars: CalendarStore,
 
   private def postCalendarMembers(req: Request[IO], id: UUID): IO[Response[IO]] =
     withCalendar(req, id, CalRole.Owner) {
-      (u, _) =>
+      (p, _) =>
         body[MemberReq](req) { m =>
           if !Set(CalRole.View, CalRole.Edit).contains(m.role) then err(ErrorCode.ShareRoleInvalid)
           else
             resolve(m.user).flatMap {
               case None => err(ErrorCode.ShareUserNotFound)
-              case Some(t) if t.id == u.id => err(ErrorCode.ShareWithSelf)
+              case Some(t) if t.id == p.user.id => err(ErrorCode.ShareWithSelf)
               case Some(t) => calendars.setMember(id, t.id, m.role) *> calendars.members(id).flatMap(Ok(_))
             }
         }
@@ -165,62 +186,80 @@ final class CalendarRoutes(calendars: CalendarStore,
     authed(req)(u => calendars.team(u.id, param(req, "q").getOrElse(""), 200).flatMap(teamDtos).flatMap(Ok(_)))
 
   private def postTeamCalendar(req: Request[IO], id: UUID): IO[Response[IO]] =
-    authed(req)(u => calendars.addTeam(u.id, id).ifM(one(u, id), err(ErrorCode.TeamCalendarNotFound)))
+    authedBy(req)(p => calendars.addTeam(p.user.id, id).ifM(one(p, id), err(ErrorCode.TeamCalendarNotFound)))
 
   // ログインしない人への公開リンク: 作る・範囲を変える（regenerate で作り直す. 前のリンクは使えなくなる）・やめる
   private def postCalendarPublic(req: Request[IO], id: UUID): IO[Response[IO]] =
     withCalendar(req, id, CalRole.Owner) {
-      (u, c) =>
-        body[PublicLinkReq](req) { p =>
-          if !Set(CalRole.Busy, CalRole.View).contains(p.access) then
+      (p, c) =>
+        body[PublicLinkReq](req) { r =>
+          if !Set(CalRole.Busy, CalRole.View).contains(r.access) then
             err(ErrorCode.PublishScopeInvalid)
           else {
-            val token = Option.when(p.regenerate || c.publicToken.isEmpty)(Crypto.randomToken(24))
-            calendars.setPublic(id, p.access, token) *> one(u, id)
+            val token = Option.when(r.regenerate || c.publicToken.isEmpty)(Crypto.randomToken(24))
+            calendars.setPublic(id, r.access, token) *> one(p, id)
           }
         }
     }
 
   private def deleteCalendarPublic(req: Request[IO], id: UUID): IO[Response[IO]] =
-    withCalendar(req, id, CalRole.Owner)((u, _) => calendars.stopPublic(id) *> one(u, id))
+    withCalendar(req, id, CalRole.Owner)((p, _) => calendars.stopPublic(id) *> one(p, id))
 
-  // iCalendar の配信（公開リンクを知っている人はだれでも読める. カレンダーアプリから URL で購読する）
-  private def getIcsFeed(file: String): IO[Response[IO]] =
+  // iCalendar の配信（公開リンクを知っている人はだれでも読める. カレンダーアプリから URL で購読する）.
+  // 予定が変わっていなければ（If-None-Match が ETag と同じなら）304 で返し、全予定を組み立て直さない
+  private def getIcsFeed(req: Request[IO], file: String): IO[Response[IO]] =
     sbirds.observe.Telemetry.span("ics.feed")(calendars.byPublicToken(file.stripSuffix(".ics")).flatMap {
       case None => sbirds.observe.Metrics.count("skuaka.ics.requests", "result" -> "not_found") *>
           err(ErrorCode.IcsFeedNotFound)
       case Some(c) =>
-        events.forCalendar(c.id).flatMap { rows =>
-          val evs = rows.map(VisibleEvent.of(_, Some(c.access), None, 0).row)
-            .map(r =>
-              IcsEvent(
-                s"${r.id}@skuaka",
-                r.title,
-                r.description,
-                r.location,
-                r.span,
-                r.zone,
-                r.recurrence,
-                r.exdates,
-                r.updatedAt
-              )
-            )
-          sbirds.observe.Metrics.count("skuaka.ics.requests", "result" -> "ok") *>
-            IO.pure(TextResponse(
-              Status.Ok,
-              Ics.calendar(c.name, evs, Instant.now()),
-              MediaType.unsafeParse("text/calendar")
-            )
-              .putHeaders("Cache-Control" -> "no-cache"))
+        events.feedVersion(c.id).flatMap { (n, at) =>
+          val etag = "\"" +
+            Crypto.hex(Crypto.sha256(s"${c.id}|${c.name}|${c.access}|$n|${at.fold("")(_.toString)}")).take(32) + "\""
+          val unchanged = req.headers.get(org.typelevel.ci.CIString("If-None-Match")).exists(_.head.value == etag)
+          if unchanged then
+            sbirds.observe.Metrics.count("skuaka.ics.requests", "result" -> "not_modified") *>
+              IO.pure(Response[IO](Status.NotModified).putHeaders("ETag" -> etag, "Cache-Control" -> "no-cache"))
+          else feed(c, etag)
         }
     })
+
+  private def feed(c: PublicCalendarDto, etag: String): IO[Response[IO]] =
+    events.forCalendar(c.id).flatMap { rows =>
+      val evs = rows.map(VisibleEvent.of(_, Some(c.access), None, 0).row)
+        .map(r =>
+          IcsEvent(
+            s"${r.id}@skuaka",
+            r.title,
+            r.description,
+            r.location,
+            r.span,
+            r.zone,
+            r.recurrence,
+            r.exdates,
+            r.updatedAt
+          )
+        )
+      sbirds.observe.Metrics.count("skuaka.ics.requests", "result" -> "ok") *>
+        IO.pure(TextResponse(
+          Status.Ok,
+          Ics.calendar(c.name, evs, Instant.now()),
+          MediaType.unsafeParse("text/calendar")
+        )
+          .putHeaders("Cache-Control" -> "no-cache", "ETag" -> etag))
+    }
 
   private def link(r: CalendarRow): Option[PublicLinkDto] =
     r.publicToken.map(t => PublicLinkDto(s"${cfg.publicUrl}/p/$t", s"${cfg.publicUrl}/ics/$t.ics", r.publicAccess))
 
-  private def dtos(rows: List[CalendarRow]): IO[List[CalendarDto]] =
+  /**
+   * 秘密の値（公開リンク・購読の URL. Google カレンダーの非公開 URL などはそれ自体が鍵）は所有者にだけ、
+   * 参照のみの API トークン・read の連携には返さない. 購読の失敗の理由も所有者にだけ返す.
+   */
+  private def dtos(p: Principal, rows: List[CalendarRow]): IO[List[CalendarDto]] =
     calendars.owners(rows.map(_.ownerId)).map { owners =>
       rows.map { r =>
+        val owner = r.role == CalRole.Owner
+        val secrets = owner && p.canWrite
         CalendarDto(
           r.id,
           r.name,
@@ -229,40 +268,46 @@ final class CalendarRoutes(calendars: CalendarStore,
           r.myColor,
           r.visible,
           r.role,
-          owner(owners, r.ownerId),
+          ownerBrief(owners, r.ownerId),
           r.primary,
-          if r.role == CalRole.Owner then link(r) else None,
+          if secrets then link(r) else None,
           r.teamAccess,
           r.viaTeam,
           r.sourceUrl.map(url =>
-            SubscriptionDto(Option.when(r.role == CalRole.Owner)(url), r.syncedAt.map(_.toString), r.syncError)
+            SubscriptionDto(Option.when(secrets)(url), r.syncedAt.map(_.toString), r.syncError.filter(_ => owner))
           )
         )
       }
     }
 
-  private def owner(owners: Map[UUID, UserBrief], id: UUID): UserBrief =
+  private def ownerBrief(owners: Map[UUID, UserBrief], id: UUID): UserBrief =
     owners.getOrElse(id, UserBrief(id, "?", None, None))
 
   private def teamDtos(rows: List[TeamCalendarRow]): IO[List[TeamCalendarDto]] =
     calendars.owners(rows.map(_.ownerId)).map(owners =>
       rows.map(r =>
-        TeamCalendarDto(r.id, r.name, r.description, r.color, owner(owners, r.ownerId), r.primary, r.access, r.added)
+        TeamCalendarDto(
+          r.id,
+          r.name,
+          r.description,
+          r.color,
+          ownerBrief(owners, r.ownerId),
+          r.primary,
+          r.access,
+          r.added
+        )
       )
     )
 
   /** カレンダーの権限を確かめてから処理する（見られなければ 404、足りなければ 403）. */
   private def withCalendar(req: Request[IO],
                            id: UUID,
-                           need: String)(f: (User, CalendarRow) => IO[Response[IO]]): IO[Response[IO]] =
-    authed(req) { u =>
-      calendars.get(u.id, id).flatMap {
-        case None => err(ErrorCode.CalendarNotFound)
-        case Some(c) if CalRole.rank(c.role) < CalRole.rank(need) =>
-          err(if need == CalRole.Owner then ErrorCode.CalendarOwnerOnly else ErrorCode.CalendarNotEditable)
-        case Some(c) => f(u, c)
-      }
-    }
+                           need: String)(f: (Principal, CalendarRow) => IO[Response[IO]]): IO[Response[IO]] =
+    authedBy(req)(p =>
+      withRole(calendars, p.user, id, need, ErrorCode.CalendarNotFound)(
+        if need == CalRole.Owner then ErrorCode.CalendarOwnerOnly else ErrorCode.CalendarNotEditable
+      )(f(p, _))
+    )
 
   private def checkReq(r: CalendarReq): Either[String, CalendarReq] =
     for {
@@ -272,8 +317,8 @@ final class CalendarRoutes(calendars: CalendarStore,
       acc <- r.teamAccess.traverse(a => Either.cond(TeamAccess.all.contains(a), a, "チームへの公開の範囲が正しくありません"))
     } yield CalendarReq(name, col, desc, acc)
 
-  private def one(u: User, id: UUID): IO[Response[IO]] =
-    calendars.get(u.id, id).flatMap(_.traverse(r => dtos(List(r)).map(_.head))).flatMap {
+  private def one(p: Principal, id: UUID): IO[Response[IO]] =
+    calendars.get(p.user.id, id).flatMap(_.traverse(r => dtos(p, List(r)).map(_.head))).flatMap {
       case Some(c) => Ok(c)
       case None => err(ErrorCode.CalendarNotFound)
     }

@@ -55,6 +55,12 @@ object Config {
       hookPolicy <- NetGuard.Policy.allowList(
         list("WEBHOOK_ALLOW_INTERNAL") ++ stui.toList.flatMap(c => List(c.url, c.internalUrl)).flatMap(hostOf)
       ).left.map(e => s"WEBHOOK_ALLOW_INTERNAL: $e")
+      // 購読の URL に許す内部のアドレス. ICS_ALLOW_PRIVATE_URLS=true は社内のネットワーク（プライベートな IP）だけを許し、
+      // loopback・リンクローカル（クラウドのメタデータ）は許さない. 手元の URL は ICS_ALLOW_INTERNAL に書く（開発用）
+      icsPolicy <- NetGuard.Policy.allowList(
+        list("ICS_ALLOW_INTERNAL"),
+        if enabled("ICS_ALLOW_PRIVATE_URLS") then NetGuard.Allow.Private else NetGuard.Allow.PublicOnly
+      ).left.map(e => s"ICS_ALLOW_INTERNAL: $e")
       // OAUTH_CLIENTS: 認可を求める兄弟のサービス（scopes は省くと read だけ. 形は sbirds.oauth.OAuthClient.parse）
       clients <- sbirds.oauth.OAuthClient.fromEnv()
     } yield AppConfig(
@@ -71,7 +77,9 @@ object Config {
           rate,
         oauthClients = clients,
         // 管理者（会議室・備品を登録する人）: IdP のグループ（OIDC_GROUPS_CLAIM）のどれかに入っている人
-        adminGroups = list("ADMIN_GROUPS").toSet
+        adminGroups = list("ADMIN_GROUPS").toSet,
+        // API トークン・連携のトークンを使えるのは、持ち主がこの日数のあいだにログインしているときだけ（0 で確かめない）
+        tokenLoginDays = int("API_TOKEN_LOGIN_DAYS").filter(_ >= 0).getOrElse(90)
       ),
       staticDir = opt("STATIC_DIR"),
       skaka = skaka,
@@ -80,7 +88,7 @@ object Config {
       hookPolicy = hookPolicy,
       webhookAllowHttp = enabled("WEBHOOK_ALLOW_HTTP"),
       icsSyncMinutes = int("ICS_SYNC_MINUTES").filter(_ >= 5).getOrElse(60),
-      icsAllowPrivate = enabled("ICS_ALLOW_PRIVATE_URLS")
+      icsPolicy = icsPolicy
     )).left.map(new IllegalArgumentException(_))
   )
 }

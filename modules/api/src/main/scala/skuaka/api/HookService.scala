@@ -31,8 +31,6 @@ final class HookService(val store: HookStore,
                         publicUrl: String,
                         allowHttp: Boolean = false) {
 
-  def stuiConfigured: Boolean = stui.isDefined
-
   // ---------------------------------------------------------------- 積む
 
   /** そのカレンダーの通知先の送信待ちに積む（失敗しても予定の保存は止めない）. */

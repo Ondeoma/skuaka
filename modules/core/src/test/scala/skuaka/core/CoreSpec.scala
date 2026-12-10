@@ -323,4 +323,17 @@ class BookingSpec extends munit.FunSuite {
     val later = Instant.parse("2027-02-01T00:00:00Z")
     assertEquals(Booking.window(later, Some(later.plusSeconds(3600)), now), Some(later -> later.plusSeconds(3600)))
   }
+
+  test("当たる日の無い繰り返しは打ち切る. 毎日の繰り返しで2月29日だけでも次の回を見つける. 範囲の外の日付は断る") {
+    val tokyo = ZoneId.of("Asia/Tokyo")
+    val span = Span.AllDay(LocalDate.of(2026, 3, 1), LocalDate.of(2026, 3, 1))
+    val never = Recurrence(Recurrence.Monthly, byMonthDay = List(30), byMonth = List(2))
+    assert(!Expand.hasOccurrence(span, tokyo, never))
+    assertEquals(Expand.all(span, tokyo, never).toList, Nil)
+    val leap = Recurrence(Recurrence.Daily, byMonthDay = List(29), byMonth = List(2))
+    assertEquals(Expand.all(span, tokyo, leap).take(2).toList.map(_.key), List("2028-02-29", "2032-02-29"))
+    assert(Span.parse(false, "3000-01-01T00:00:00Z", "3000-01-01T01:00:00Z").isLeft)
+    assert(Span.parse(true, "1899-12-31", "1900-01-01").isLeft)
+    assert(Span.parse(true, "2026-12-01", "2026-12-01").isRight)
+  }
 }
