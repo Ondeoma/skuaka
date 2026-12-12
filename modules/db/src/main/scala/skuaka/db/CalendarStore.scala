@@ -175,7 +175,7 @@ final class CalendarStore(xa: Transactor[IO], users: UserStore) extends TxStore(
     val find = if q.trim.isEmpty then Fragment.empty
     else fr"and (u.name ilike $like or u.email ilike $like or c.name ilike $like)"
     (fr"""select c.id, c.owner_id, c.name, c.description, c.color, c.is_primary, c.team_access, m.user_id is not null
-          from calendar c join app_user u on u.id = c.owner_id and not u.disabled
+          from calendar c join app_user u on u.id = c.owner_id and not u.disabled and u.idp_revoked_at is null
           left join calendar_member m on m.calendar_id = c.id and m.user_id = $uid
           where c.team_access <> 'none' and c.owner_id <> $uid""" ++ find ++
       fr"order by u.name, c.is_primary desc, c.name limit $limit").query[TeamCalendarRow].to[List]
@@ -211,10 +211,10 @@ final class CalendarStore(xa: Transactor[IO], users: UserStore) extends TxStore(
 
   def stopPublic(id: UUID): IO[Unit] = tx(sql"update calendar set public_token = null where id = $id".update.run.void)
 
-  /** 公開リンクの秘密の値からカレンダー（持ち主はメールアドレスを除く. 持ち主が無効にされていれば見せない）. */
+  /** 公開リンクの秘密の値からカレンダー（持ち主はメールアドレスを除く. 持ち主が無効にされて（IdP で止められて）いれば見せない）. */
   def byPublicToken(token: String): IO[Option[PublicCalendarDto]] = tx(
     sql"""select c.id, c.name, c.description, c.color, u.id, u.name, c.public_access from calendar c join app_user u on u.id = c.owner_id
-          where c.public_token = $token and not u.disabled"""
+          where c.public_token = $token and not u.disabled and u.idp_revoked_at is null"""
       .query[(UUID, String, String, String, UUID, String, String)].map((i, n, d, c, ui, un, a) =>
         PublicCalendarDto(i, n, d, c, UserBrief(ui, un, None, None), a)
       )

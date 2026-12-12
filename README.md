@@ -102,7 +102,7 @@ Docker: `scripts/dist.sh` のあと `docker build -f deploy/docker/app.Dockerfil
 |---|---|
 | `DATABASE_URL` / `DATABASE_USER` / `DATABASE_PASSWORD` | PostgreSQL（`jdbc:postgresql://…`） |
 | `PUBLIC_URL` | 公開 URL（`https://` なら Cookie に Secure が付く。iCalendar の配信の URL にも使う） |
-| `OIDC_ISSUER` / `OIDC_CLIENT_ID` / `OIDC_CLIENT_SECRET` | OIDC。IdP には Redirect URI `${PUBLIC_URL}/auth/callback`、ログアウト後の戻り先 `${PUBLIC_URL}/` を登録する |
+| `OIDC_ISSUER` / `OIDC_CLIENT_ID` / `OIDC_CLIENT_SECRET` | OIDC。IdP には Redirect URI `${PUBLIC_URL}/auth/callback`、ログアウト後の戻り先 `${PUBLIC_URL}/` を登録する。sruru のアプリの設定で `user_update_uri` に `${PUBLIC_URL}/auth/user-events` を登録すると、sruru で使えなくなった人（無効化・グループから外れた・同意の取り消し・削除）を自動で止め、戻したら戻す（1 日 1 回の照らし合わせもある。API トークン・連携のトークンは消さずに断る） |
 | `OIDC_SCOPES` | 要求するスコープ（既定 `openid profile email`） |
 | `OIDC_GROUPS_CLAIM` / `OIDC_ALLOWED_GROUPS` | 所属グループのクレーム名（既定 `groups`）と、ログインを許すグループ（カンマ区切り。未設定ならだれでも） |
 | `ADMIN_GROUPS` | 管理者のグループ（カンマ区切り。`OIDC_GROUPS_CLAIM` のクレームで判定し、ログインのたびに決め直す）。管理者は会議室・備品を登録・変更し、設定の画面の「利用者の管理」で利用者を無効にできる（どちらも画面からだけ。API トークンではできない）。未設定なら管理者はいない |

@@ -41,7 +41,7 @@ def set(s: State, u: AdminUserDto, disabled: Boolean): Unit = {
     <input type="search" placeholder="名前・メールアドレスで絞る" :value="s.q.v" @input="typed(s, Dom.value(event))">
     <div v-for="u in s.found" :key="u.id" class="row user">
       <div class="grow">
-        <div>{{ u.name }}<span v-if="u.admin" class="muted small">（管理者）</span><span v-if="u.disabled" class="error small">（無効）</span></div>
+        <div>{{ u.name }}<span v-if="u.admin" class="muted small">（管理者）</span><span v-if="u.disabled" class="error small">（無効）</span><span v-if="u.idpRevoked" class="error small" title="IdP（sruru）で使えなくなったため止めています。IdP で戻すと自動で戻ります">（IdP で停止中）</span></div>
         <div class="muted small">{{ u.email.getOrElse("") }}　{{ lastLogin(u) }}</div>
       </div>
       <button v-if="u.disabled" class="small" @click="set(s, u, false)">戻す</button>

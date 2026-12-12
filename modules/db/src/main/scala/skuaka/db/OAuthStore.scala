@@ -28,12 +28,12 @@ final class OAuthStore(xa: Transactor[IO]) extends OAuthCodeStore(xa) {
 
   /**
    * refresh token で、トークンと refresh token を新しくする（前のものは使えなくなる）. 返すのはスコープ.
-   * 失効したもの・別のクライアントのもの・持ち主が無効にされたものは None.
+   * 失効したもの・別のクライアントのもの・持ち主が無効にされたもの（IdP で止めた人も）は None.
    */
   def rotate(refreshHash: Array[Byte], clientId: String, g: OAuthGrant): IO[Option[String]] = tx(
     sql"""update api_token t set prefix = ${g.prefix}, token_hash = ${g.tokenHash}, refresh_hash = ${g.refreshHash}, expires_at = ${g.expires}
           from app_user u
-          where t.refresh_hash = $refreshHash and t.oauth_client = $clientId and t.revoked_at is null and u.id = t.user_id and not u.disabled
+          where t.refresh_hash = $refreshHash and t.oauth_client = $clientId and t.revoked_at is null and u.id = t.user_id and not u.disabled and u.idp_revoked_at is null
           returning t.scope""".query[String].option
   )
 

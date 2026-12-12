@@ -22,7 +22,12 @@ final case class User(id: UUID,
                       avatarUploaded: Boolean,
                       chatReminders: Boolean = true,
                       chatInvites: Boolean = true,
-                      admin: Boolean = false) {
+                      admin: Boolean = false,
+                      idpRevoked: Boolean = false) {
+
+  /** 使える人（管理者が無効にしていない・IdP で止めていない）. */
+  def active: Boolean = !disabled && !idpRevoked
+
   def me: MeDto = MeDto(
     id,
     name,
@@ -44,15 +49,21 @@ object UserCols {
   def avatar(a: String): Fragment = Fragment.const(
     s"(case when $a.avatar_version is not null then '/api/users/' || $a.id || '/avatar?v=' || $a.avatar_version else $a.avatar_url end)"
   )
+
+  /** 使える人の条件（管理者が無効にしていない・IdP で止めていない）. */
+  def active(a: String): Fragment = Fragment.const(s"(not $a.disabled and $a.idp_revoked_at is null)")
 }
 
 /** ユーザー・セッション・ログイン途中の状態. */
 final class UserStore(xa: Transactor[IO]) extends TxStore(xa) {
 
   private val cols = fr"app_user.id, sub, name, email," ++ UserCols.avatar("app_user") ++
-    fr", timezone, disabled, avatar_version is not null, chat_reminders, chat_invites, is_admin"
+    fr", timezone, disabled, avatar_version is not null, chat_reminders, chat_invites, is_admin, idp_revoked_at is not null"
 
-  /** ログインのたびに作成・更新する（名前・メール・アイコン・管理者かは IdP の値に合わせる）. */
+  /**
+   * ログインのたびに作成・更新する（名前・メール・アイコン・管理者かは IdP の値に合わせる）.
+   * ログインできた（IdP が使ってよいと判断した）ので、IdP で止めた印は外す（管理者が付けた disabled は変えない）.
+   */
   def upsert(sub: String,
              name: String,
              email: Option[String],
@@ -62,7 +73,8 @@ final class UserStore(xa: Transactor[IO]) extends TxStore(xa) {
       (fr"""insert into app_user (id, sub, name, email, avatar_url, is_admin, last_login_at)
           values (${UUID.randomUUID()}, $sub, $name, $email, $avatar, $admin, now())
           on conflict (sub) do update set name = excluded.name, email = excluded.email,
-            avatar_url = excluded.avatar_url, is_admin = excluded.is_admin, last_login_at = now()
+            avatar_url = excluded.avatar_url, is_admin = excluded.is_admin, last_login_at = now(),
+            idp_revoked_at = null, idp_revoked_reason = null
           returning""" ++ cols).query[User].unique
     )
 
@@ -98,7 +110,8 @@ final class UserStore(xa: Transactor[IO]) extends TxStore(xa) {
   def search(q: String, limit: Int): IO[List[UserBrief]] = tx {
     val like = Sql.like(q)
     (fr"select" ++ cols ++
-      fr"from app_user where not disabled and (name ilike $like or email ilike $like) order by name limit $limit")
+      fr"from app_user where" ++ UserCols.active("app_user") ++
+      fr"and (name ilike $like or email ilike $like) order by name limit $limit")
       .query[User].to[List].map(_.map(_.brief))
   }
 
@@ -106,9 +119,10 @@ final class UserStore(xa: Transactor[IO]) extends TxStore(xa) {
   def resolve(s: String): IO[Option[User]] = tx {
     val t = s.trim
     scala.util.Try(UUID.fromString(t)).toOption match {
-      case Some(id) => findC(id).map(_.filterNot(_.disabled))
+      case Some(id) => findC(id).map(_.filter(_.active))
       case None => (fr"select" ++ cols ++
-          fr"from app_user where not disabled and lower(email) = lower($t) order by last_login_at desc nulls last limit 1")
+          fr"from app_user where" ++ UserCols.active("app_user") ++
+          fr"and lower(email) = lower($t) order by last_login_at desc nulls last limit 1")
           .query[User].option
     }
   }
@@ -153,7 +167,7 @@ final class UserStore(xa: Transactor[IO]) extends TxStore(xa) {
   def findSession(hash: Array[Byte], now: Instant): IO[Option[User]] = tx(
     sql"select user_id from session where token_hash = $hash and expires_at > $now".query[UUID].option.flatMap {
       case None => none[User].pure[ConnectionIO]
-      case Some(uid) => findC(uid).map(_.filterNot(_.disabled))
+      case Some(uid) => findC(uid).map(_.filter(_.active))
     }
   )
 
@@ -215,7 +229,7 @@ final class UserStore(xa: Transactor[IO]) extends TxStore(xa) {
         case None => none[(User, UUID, String)].pure[ConnectionIO]
         case Some((id, uid, scope)) =>
           sql"update api_token set last_used_at = $now where id = $id and (last_used_at is null or last_used_at < $now - interval '1 minute')".update.run *>
-            findC(uid).map(_.filterNot(_.disabled).map(u => (u, id, scope)))
+            findC(uid).map(_.filter(_.active).map(u => (u, id, scope)))
       }
   )
 
@@ -224,11 +238,11 @@ final class UserStore(xa: Transactor[IO]) extends TxStore(xa) {
   /** 利用者の一覧（名前・メールで絞る. 無効にした人も含む. id で1人に絞れる）. */
   def adminList(q: String, limit: Int, id: Option[UUID] = None): IO[List[AdminUserDto]] = tx {
     val like = Sql.like(q)
-    (fr"""select id, name, email, is_admin, disabled, last_login_at from app_user
+    (fr"""select id, name, email, is_admin, disabled, last_login_at, idp_revoked_at is not null from app_user
           where (name ilike $like or email ilike $like)""" ++ id.fold(Fragment.empty)(i => fr"and id = $i") ++
       fr"order by disabled, name limit $limit")
-      .query[(UUID, String, Option[String], Boolean, Boolean, Option[Instant])].map((i, n, e, a, d, l) =>
-        AdminUserDto(i, n, e, a, d, l.map(_.toString))
+      .query[(UUID, String, Option[String], Boolean, Boolean, Option[Instant], Boolean)].map((i, n, e, a, d, l, r) =>
+        AdminUserDto(i, n, e, a, d, l.map(_.toString), r)
       ).to[List]
   }
 
@@ -246,6 +260,23 @@ final class UserStore(xa: Transactor[IO]) extends TxStore(xa) {
           HookStore.disableFor(id, None)).as(true)
     }
   )
+
+  // ---------------------------------------------------------------- IdP で使えなくなった人（IdpUserEvents）
+
+  /** IdP で止める・戻す SQL（sbirds-lib の IdpRevokeSql）. */
+  private val idp = IdpRevokeSql()
+
+  /**
+   * IdP で止める. 印を付け（最初の時刻を残す）、画面のセッションを消す. その人がいなければ何もしない.
+   * API トークン・連携のトークン・プッシュ通知の端末・通知先は消さない（使うたび・送るたびに印を見て断る. IdP で戻せばそのまま使える）.
+   */
+  def idpRevoke(sub: String, reason: String): IO[Unit] = tx(idp.revoke(sub, reason)).void
+
+  /** IdP で戻す. IdP で止めた印だけを外す（管理者が付けた disabled は変えない）. */
+  def idpRestore(sub: String): IO[Unit] = tx(idp.restore(sub)).void
+
+  /** IdP との照らし合わせの対象（利用者の sub. 止めた人も含む. 開発用のログインの人は除く）. */
+  def oidcSubs: IO[List[String]] = tx(idp.subs())
 
   // ---------------------------------------------------------------- ログイン途中の状態（OIDC）
 

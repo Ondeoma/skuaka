@@ -39,7 +39,7 @@ final class EventNotifier(events: EventStore,
   def invited(by: User, id: UUID, guests: List[UUID]): IO[Unit] =
     IO.whenA(guests.nonEmpty) {
       Telemetry.span("event.invite", "event.id" -> id.toString)(events.get(id).flatMap(_.traverse_ { r =>
-        users.findMany(guests).flatMap(_.filterNot(_.disabled).traverse_ { t =>
+        users.findMany(guests).flatMap(_.filter(_.active).traverse_ { t =>
           val g = t.id
           val body = s"${r.title}\n${When.text(r.span, When.zone(t.timezone))}" +
             (if r.location.nonEmpty then s"\n${r.location}" else "")

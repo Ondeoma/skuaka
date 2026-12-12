@@ -54,12 +54,12 @@ final class HookStore(xa: Transactor[IO]) extends TxStore(xa) {
 
   /**
    * 送ってよい通知先か（別名 h）: 送り先を決めた人（created_by）と、stui の連携を使う人（owner_id）が、
-   * 無効にされておらず、まだそのカレンダーの所有者か変更の権限を持っていること.
+   * 無効にされて（IdP で止められて）おらず、まだそのカレンダーの所有者か変更の権限を持っていること.
    * 共有から外した人・閲覧に下げた人が足した送り先へ、予定の中身を送り続けないようにする.
    */
   private val allowed: Fragment = {
     def editor(col: String) = Fragment.const(
-      s"""exists (select 1 from calendar_member am join app_user au on au.id = am.user_id and not au.disabled
+      s"""exists (select 1 from calendar_member am join app_user au on au.id = am.user_id and not au.disabled and au.idp_revoked_at is null
           where am.calendar_id = h.calendar_id and am.user_id = h.$col and am.role in ('owner', 'edit'))"""
     )
     fr"(h.created_by is not null and" ++ editor("created_by") ++ fr"and (h.owner_id is null or" ++ editor("owner_id") ++

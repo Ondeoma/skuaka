@@ -13,7 +13,7 @@ import sbirds.auth.{IdpDirectory, OidcClient, OidcConfig}
 import skuaka.db.*
 import sbirds.observe.{HttpClientTelemetry, HttpTelemetry, Metrics, RumRoutes, Telemetry}
 import sbirds.push.{PushService, PushStore}
-import sbirds.http.{Errors, Health, SecurityHeaders, Spa}
+import sbirds.http.{Errors, Health, SecurityHeaders, Spa, UserEventRoutes, UserReconciler}
 import sbirds.net.NetGuard
 import sbirds.links.{IntegrationTokenStore, LinkClient, LinkConfig, StuiClient}
 import skuaka.core.ErrorCode
@@ -102,10 +102,16 @@ object Main extends IOApp.Simple {
         importer = new CalendarImporter(icsHttp, calendars, events, users, cfg.icsPolicy, cfg.icsSyncMinutes.minutes)
         _ <- importer.loop.background
         // 定期処理を複数台のうち1ノードだけで動かすリース（ノードの名前は NODE_ID か、ホスト名と乱数）
-        _ <- purgeLoop(users, events, new JobLock(xa, sbirds.http.Env.nodeId)).background
+        lock = new JobLock(xa, sbirds.http.Env.nodeId)
+        _ <- purgeLoop(users, events, lock).background
+        directory = new IdpDirectory(http, cfg.oidc)
+        // IdP（sruru）で使えなくなった人を止める（知らせの受け口と、取りこぼしの保険の 1 日 1 回の照らし合わせ. OIDC のときだけ）
+        idpEvents = new IdpUserEvents(users)
+        _ <- UserReconciler.optional(oidc, http, lock, idpEvents)(users.oidcSubs).background
         _ <- notifier.reminderLoop.background
         web <- Resource.eval(cfg.staticDir.traverse(spa(_, sess.appNames)))
-        all = ApiRoutes(
+        // 受け口はログインを求める認証・回数の制限より前に（sruru からの要求. 署名付きの JWT で確かめる）
+        all = UserEventRoutes.optional(oidc, idpEvents) <+> ApiRoutes(
           oidc,
           users,
           calendars,
@@ -120,7 +126,7 @@ object Main extends IOApp.Simple {
           stui,
           Some(hooks),
           new ResourceStore(xa),
-          new IdpDirectory(http, cfg.oidc)
+          directory
         ) <+>
           SecurityHeaders(ApiRoutes.headers(cfg.api))(
             Health.routes(Database.ping(xa)) <+> RumRoutes.routes <+> web.getOrElse(HttpRoutes.empty[IO])
