@@ -113,7 +113,8 @@ Docker: `scripts/dist.sh` のあと `docker build -f deploy/docker/app.Dockerfil
 | `RATE_LIMIT_AUTH` / `RATE_LIMIT_PUBLIC` | IP ごとの1分あたりの回数の上限。ログインと OAuth の認可の画面（`/auth/…`・`/oauth/authorize`、既定 20）と、OAuth のトークンの発行・失効（`/oauth/token`・`/oauth/revoke`）・公開リンク（`/api/public/…`・`/ics/…`）（既定 120）。0 で制限しない。超えたら 429。このほか、購読・取り込み（20）と利用者の検索（120）にも決まった枠がある |
 | `TRUSTED_PROXIES` | リバースプロキシの IP か CIDR（カンマ区切り）。そこから来た要求だけ `X-Forwarded-For` から利用者の IP を読む。未設定なら直接つないできた相手の IP で数える |
 | `STATIC_DIR` | ビルド済みの画面（`dist/static`） |
-| `APP_SECRET` | 秘密の値（連携のトークン）を暗号化する鍵（16文字以上. skaka・stui と連携するときは必須） |
+| `APP_SECRET` | 秘密の値（連携のトークン・通知先の URL と署名の鍵・公開リンクの値・購読の URL）を DB に暗号化して持つ鍵（32 文字以上の乱数. 全ノードで同じ値. 必須. 開発用のログインのときだけ省ける〔起動のたびに作る鍵を使う〕） |
+| `APP_SECRET_PREVIOUS` | 前の `APP_SECRET`（カンマ区切り. 入れ替えのときだけ. 起動のときに保存した秘密の値を今の鍵で書き直したら〔ログの `[secret-rewrap]`〕外す） |
 | `SKAKA_URL` / `SKAKA_CLIENT_ID` / `SKAKA_CLIENT_SECRET` | Web 会議（skaka）との連携（3つとも設定したときだけ）。skaka には Redirect URI `${PUBLIC_URL}/api/integrations/skaka/callback` を登録する |
 | `OAUTH_CLIENTS` | skuaka を使う兄弟のサービス（OAuth の認可コード + PKCE）。JSON の配列 `[{"id":"skakapo","secret":"…(16文字以上)","redirectUri":"https://…/api/connections/callback","name":"skakapo","scopes":["read","write"]}]`（`scopes` を省くと read だけ） |
 | `SKAKA_INTERNAL_URL` | サーバーから skaka を呼ぶ URL（省けば `SKAKA_URL`） |

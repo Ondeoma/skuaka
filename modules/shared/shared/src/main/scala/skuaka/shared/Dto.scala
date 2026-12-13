@@ -175,7 +175,7 @@ final case class CalendarDto(id: UUID,
 
 /**
  * iCalendar の URL を購読したカレンダー（予定は読み取りだけ. 定期的に読み直す）.
- * url は所有者だけに返す（Google カレンダーの非公開 URL などは秘密の値なので）. syncedAt は最後に読んだ時刻（UTC の ISO 8601）、error は失敗の理由.
+ * url は所有者だけに、伏せて返す（Google カレンダーの非公開 URL などは秘密の値なので. ホストと末尾の 4 文字だけ）. syncedAt は最後に読んだ時刻（UTC の ISO 8601）、error は失敗の理由.
  */
 final case class SubscriptionDto(url: Option[String], syncedAt: Option[String], error: Option[String])
   derives Encoder.AsObject, Decoder
@@ -420,7 +420,8 @@ object HookEvent {
 }
 
 /**
- * カレンダーの通知先. url・secret は kind が url のときだけ返す（stui の受信 Webhook の URL は秘密の値なので返さない）.
+ * カレンダーの通知先. url は kind が url のときはそのまま、stui_hook のときは伏せて返す（受信 Webhook の URL はそれ自体が鍵なので）.
+ * secret（署名の秘密の値. kind が url のとき）は、作ったときと作り直したときの応答でだけ返す（ほかは空. hasSecret であるかが分かる）.
  * owner は stui のチャンネルに投稿するときに連携を使う人. createdBy は最後に送り先を決めた人. last は最後の送信.
  * その人が共有から外れる・閲覧に下がると、通知先は止まる（送らない）.
  */
@@ -435,10 +436,11 @@ final case class HookDto(id: UUID,
                          channelName: Option[String],
                          owner: Option[UserBrief],
                          last: Option[HookDeliveryDto],
-                         createdBy: Option[UserBrief] = None)
+                         createdBy: Option[UserBrief] = None,
+                         hasSecret: Boolean = false)
   derives Encoder.AsObject, Decoder
 
-/** 通知先を作る・変える. url は stui_hook・url のとき（変えるときに空なら今の URL のまま）. channelId・channelName は stui のとき. */
+/** 通知先を作る・変える. url は stui_hook・url のとき（変えるときに空か、伏せた形のままなら今の URL のまま）. channelId・channelName は stui のとき. */
 final case class HookReq(kind: String,
                          name: String,
                          url: String,

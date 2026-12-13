@@ -28,6 +28,7 @@ final case class AppConfig(port: Int,
                            staticDir: Option[String],
                            skaka: Option[LinkConfig],
                            appSecret: Option[String],
+                           appSecretPrevious: List[String] = Nil,
                            icsSyncMinutes: Int = 60,
                            icsPolicy: NetGuard.Policy = NetGuard.Policy.publicOnly,
                            stui: Option[LinkConfig] = None,
@@ -57,15 +58,21 @@ object Main extends IOApp.Simple {
         // 外への呼び出し（IdP・skaka・プッシュのサービス）もトレースに出す（traceparent を付けて送る）
         http <- EmberClientBuilder.default[IO].withTimeout(30.seconds).build.map(HttpClientTelemetry(_))
         oidc <- Resource.eval(cfg.oidc.traverse(OidcClient.create(_, http)))
+        // 秘密の値の暗号化（APP_SECRET の鍵. 開発用のログインで省いたときは、起動のたびに作る鍵）
+        box = skuaka.auth.SecretBox(cfg.appSecret.getOrElse(sbirds.auth.Crypto.randomToken(32)), cfg.appSecretPrevious)
+        secrets = new Secrets(box)
+        _ <- Resource.eval(IO.whenA(cfg.appSecret.isEmpty)(sbirds.observe.Log.println(
+          "[skuaka] WARNING: APP_SECRET が未設定です。起動のたびに作る鍵で暗号化するので、起動し直すと通知先・公開リンク・購読の秘密の値を開けません（開発用）"
+        )))
         users = new UserStore(xa)
-        calendars = new CalendarStore(xa, users)
+        calendars = new CalendarStore(xa, users, secrets)
         events = new EventStore(xa)
         sess = new SessionAuth(users, cfg.api)
-        // 兄弟のサービスとの連携（ユーザーごとのトークンは APP_SECRET の鍵で暗号化して保存する）
+        // 兄弟のサービスとの連携（ユーザーごとのトークンは APP_SECRET の鍵で暗号化して保存する. 連携するときは APP_SECRET が必須）
         tokens = new IntegrationTokenStore(xa)
-        link = (c: LinkConfig) => cfg.appSecret.map(k => new LinkClient(c, http, tokens, skuaka.auth.SecretBox(k)))
-        skaka = cfg.skaka.flatMap(link).map(new SkakaService(_))
-        stui = cfg.stui.flatMap(link).map(new StuiClient(_))
+        link = (c: LinkConfig) => new LinkClient(c, http, tokens, box)
+        skaka = cfg.skaka.map(link).map(new SkakaService(_))
+        stui = cfg.stui.map(link).map(new StuiClient(_))
         _ <- Resource.eval(skaka.traverse_(s => sbirds.observe.Log.println(s"[skuaka] skaka（Web 会議）: ${s.cfg.url}")))
         _ <- Resource.eval(stui.traverse_(s => sbirds.observe.Log.println(s"[skuaka] stui（チャット）: ${s.link.cfg.url}")))
         _ <- Resource.eval(cfg.api.oauthClients.traverse_(c =>
@@ -85,8 +92,9 @@ object Main extends IOApp.Simple {
         push <- Resource.eval(PushService.create(pushStore, http, cfg.api.publicUrl, "skuaka"))
         // カレンダーの通知先（stui のチャンネル・stui の受信 Webhook・Webhook）. 送り先は確かめた IP にそのままつなぐ
         hookHttp <- NetGuard.client(cfg.hookPolicy, timeout = 20.seconds).map(HttpClientTelemetry(_))
+        hookStore = new HookStore(xa, secrets)
         hooks = new HookService(
-          new HookStore(xa),
+          hookStore,
           stui,
           hookHttp,
           cfg.hookPolicy,
@@ -104,6 +112,8 @@ object Main extends IOApp.Simple {
         // 定期処理を複数台のうち1ノードだけで動かすリース（ノードの名前は NODE_ID か、ホスト名と乱数）
         lock = new JobLock(xa, sbirds.http.Env.nodeId)
         _ <- purgeLoop(users, events, lock).background
+        // 平文の秘密の値を暗号化して移し、前の形式・前の鍵の暗号文を書き直す（起動のときに 1 回. 1 ノードだけ）
+        _ <- SecretJobs.run(xa, lock, box).background
         directory = new IdpDirectory(http, cfg.oidc)
         // IdP（sruru）で使えなくなった人を止める（知らせの受け口と、取りこぼしの保険の 1 日 1 回の照らし合わせ. OIDC のときだけ）
         idpEvents = new IdpUserEvents(users)

@@ -39,6 +39,13 @@
 - `Authorization: Bearer` の要求は CSRF の確認（`X-Skuaka`）をしない（ブラウザが自動では付けないため）。トークンが正しくなければ 401（`WWW-Authenticate: Bearer`）。
 - トークンの作成・一覧・失効は Cookie のセッションからだけ（トークンでトークンを増やせないように）。
 - 秘密の値（公開リンク・購読の URL・Webhook の URL と署名の鍵）は、参照のみのトークン・read の連携には返さない（読み書きできるトークンは、それらを作り直せるので返す）。
+  - 購読の URL と stui の受信 Webhook の URL は伏せて返す（ホストと末尾の 4 文字. sbirds-lib の `SecretBox.maskUrl`）。伏せた形のまま保存されたら今の URL のまま。
+  - Webhook の署名の鍵は、作ったとき・作り直したとき（`POST /api/hooks/{id}/secret`）の応答でだけ返す（一覧では `hasSecret` だけ）。
+- DB に暗号化して持つ秘密の値（`APP_SECRET` の鍵. sbirds-lib の `SecretBox` の v2. 文脈は「表.列:id」. `Secrets`）:
+  `calendar_hook.url_enc`・`secret_enc`、`calendar.public_token_enc`・`source_url_enc`、`integration_token.token_enc`。
+  公開リンクの値は、引くためのハッシュ（`public_token_hash`. `SecretBox.hash`）も持つ。
+  - 起動のときに裏で 1 回（sbirds-lib の `SecretRewrap.run`. 列の一覧は `SecretJobs`. `job_lock` で 1 ノードだけ）、平文の列（V13 より前のもの）を
+    暗号化して移して平文の列を空にし（`SecretRewrap.Plain`. 公開リンクの値はハッシュも）、前の形式（v1）・前の鍵（`APP_SECRET_PREVIOUS`）の暗号文を今の鍵で書き直す。平文の列は、移し終えたことを確かめてから次の版で消す。
 - MCP は `POST /mcp` の JSON-RPC（Streamable HTTP。応答は JSON で SSE は使わない。通知には 202）。認証は API トークンだけ。
   各ツールは同じトークンで REST API を内部から呼ぶので、権限・入力の確認は REST API と同じになる（MCP 専用の権限の確認を持たない）。
   参照のみのトークンには、変更するツールを `tools/list` に出さず、呼ばれても断る。
@@ -81,7 +88,7 @@
 - busy の予定は `VisibleEvent.of` で題名・説明・場所・色・通知・ゲストの人数を伏せ、詳細ではゲストと繰り返しの決まりも返さず、主催者はカレンダーの所有者にする（予定を入れた人を伏せる）。
   ゲストとして招待されていれば伏せない。題名などで探すときは busy のカレンダーを経路から外す（伏せた内容に当たらないように）。
 - 予定が見えるのは、そのカレンダーのメンバーか、ゲスト（`event_attendee`）。ゲストは返事だけができる。
-- 公開リンク（`calendar.public_token` と `public_access`）: 推測できない値を知っている人だけが、ログインせずに読める（所有者が作り直し・停止できる）。
+- 公開リンク（`calendar.public_token_hash`・`public_token_enc` と `public_access`）: 推測できない値を知っている人だけが、ログインせずに読める（所有者が作り直し・停止できる）。
   閲覧のページ `/p/{token}`（画面はログインしたときと同じ部品を閲覧だけで使う。`Store.guest`）と、`/api/public/{token}`・`/ics/{token}.ics`。
   予定は `VisibleEvent.of(row, Some(public_access), None, 0)` で、チームへの公開と同じく busy なら伏せる。ゲストの一覧と主催者は返さない。
 
@@ -108,7 +115,7 @@
 - 取り込んだ予定は `event.source_uid`（カレンダーごとに一意）に元の UID を持ち、取り込み直すと上書きする（変わった行だけ. 重ならない）。
 - ファイルの取り込み（`POST /api/calendars/{id}/import`）: 予定を入れられるカレンダーに一度だけ写す。写した予定はふつうの予定として変更できる。
   本文の上限はほかの API（2MB）と分け、`IcsImport.MaxBytes`（10MB）にする。
-- URL の購読（`calendar.source_url`）: 読めたらカレンダーを作る。予定は読み取りだけ（`Member.eventRole` で所有者でも view にし、`CalendarRow.writable` で予定を入れさせない）。
+- URL の購読（`calendar.source_url_enc`）: 読めたらカレンダーを作る。予定は読み取りだけ（`Member.eventRole` で所有者でも view にし、`CalendarRow.writable` で予定を入れさせない）。
   `CalendarImporter.loop` が5分ごとに `ICS_SYNC_MINUTES`（既定60分）より前に読んだ購読を `claimDue`（`for update skip locked`. 複数ノードでも二重に読まない）で取り、
   読み直して、元から消えた予定を消す。失敗の理由は `source_error` に残し、予定はそのまま（理由は所有者にだけ返す. 接続先の詳細はログにだけ出す）。
   1件ずつ失敗を受け止める（壊れた購読が、同じ回のほかの購読を止めない）。`IcsParse` は壊れた値（あふれる DURATION・範囲の外の日付）の予定を飛ばし、
@@ -150,7 +157,7 @@ stui との連携は skaka と同じ形（`STUI_URL`・`STUI_CLIENT_ID`・`STUI_
     （`HookStore.allowed`）。共有から外す・閲覧に下げると、その人の通知先は止まる（`enabled = false`。一覧に設定した人を出す）。積んだ後に外されたら、送らずに諦める
   - `stui`: 設定した人（`owner_id`）の連携で、その人が参加しているチャンネルに投稿する（保存のときに stui の `GET /api/channels` で参加を確かめる）。
     チャンネルを変えずにほかの人が名前などを変えても、投稿する人は変わらない。その人が連携をやめる・チャンネルを抜けると、送れずに諦める（理由を残す）
-  - `stui_hook`: stui の受信 Webhook の URL（`…/hooks/{トークン}`）に `{"text", "username": "skuaka"}` を送る。URL は秘密の値なので API では返さない。
+  - `stui_hook`: stui の受信 Webhook の URL（`…/hooks/{トークン}`）に `{"text", "username": "skuaka"}` を送る。URL は秘密の値なので API では伏せて返す。
     `STUI_URL` で始まる URL は `STUI_INTERNAL_URL` に替えて送る
   - `url`: 任意の URL に JSON を POST する（sbirds-lib の `sbirds.links.Webhook`）。ヘッダーは `X-Skuaka-Event`（できごと）・`X-Skuaka-Delivery`（送信の ID. 送り直しても同じ）・
     `X-Skuaka-Signature`（`sha256=` + 本文を `secret` で HMAC-SHA256 した16進）。https だけ（`WEBHOOK_ALLOW_HTTP` で http も）

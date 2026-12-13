@@ -52,9 +52,11 @@ object ApiCatalog {
     Endpoint(
       "POST",
       "/api/calendars/{calendarId}/hooks",
-      "通知先を足す {kind: stui|stui_hook|url, name, url, events: [event.reminder|event.created|event.updated|event.deleted], enabled, channelId?}"
+      "通知先を足す {kind: stui|stui_hook|url, name, url, events: [event.reminder|event.created|event.updated|event.deleted], enabled, channelId?}。" +
+        "url のときの署名の秘密の値（secret）は、この応答でだけ返す"
     ),
-    Endpoint("PUT", "/api/hooks/{hookId}", "通知先を変える（本文は足すときと同じ. url が空なら今の URL のまま）"),
+    Endpoint("PUT", "/api/hooks/{hookId}", "通知先を変える（本文は足すときと同じ. url が空か伏せた形のままなら今の URL のまま）"),
+    Endpoint("POST", "/api/hooks/{hookId}/secret", "Webhook の署名の秘密の値を作り直す（新しい値は、この応答でだけ返す）"),
     Endpoint("DELETE", "/api/hooks/{hookId}", "通知先を消す"),
     Endpoint("POST", "/api/hooks/{hookId}/test", "通知先にテストの通知を送る"),
     Endpoint("GET", "/api/hooks/{hookId}/deliveries", "通知先への最近の送信（結果・失敗の理由）"),

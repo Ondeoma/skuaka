@@ -252,7 +252,7 @@ final class CalendarRoutes(calendars: CalendarStore,
     r.publicToken.map(t => PublicLinkDto(s"${cfg.publicUrl}/p/$t", s"${cfg.publicUrl}/ics/$t.ics", r.publicAccess))
 
   /**
-   * 秘密の値（公開リンク・購読の URL. Google カレンダーの非公開 URL などはそれ自体が鍵）は所有者にだけ、
+   * 秘密の値（公開リンク・購読の URL. Google カレンダーの非公開 URL などはそれ自体が鍵. 購読の URL は伏せる）は所有者にだけ、
    * 参照のみの API トークン・read の連携には返さない. 購読の失敗の理由も所有者にだけ返す.
    */
   private def dtos(p: Principal, rows: List[CalendarRow]): IO[List[CalendarDto]] =
@@ -274,7 +274,11 @@ final class CalendarRoutes(calendars: CalendarStore,
           r.teamAccess,
           r.viaTeam,
           r.sourceUrl.map(url =>
-            SubscriptionDto(Option.when(secrets)(url), r.syncedAt.map(_.toString), r.syncError.filter(_ => owner))
+            SubscriptionDto(
+              Option.when(secrets && url.nonEmpty)(sbirds.auth.SecretBox.maskUrl(url)),
+              r.syncedAt.map(_.toString),
+              r.syncError.filter(_ => owner)
+            )
           )
         )
       }

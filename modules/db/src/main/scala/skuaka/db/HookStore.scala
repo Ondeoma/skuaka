@@ -30,6 +30,22 @@ final case class HookRow(id: UUID,
                          channelName: Option[String],
                          createdBy: Option[UUID] = None)
 
+/** DB の1行（url・secret は暗号文と、移す前の平文）. */
+private[db] final case class HookRaw(id: UUID,
+                                     calendarId: UUID,
+                                     kind: String,
+                                     name: String,
+                                     urlEnc: Option[String],
+                                     url: Option[String],
+                                     secretEnc: Option[String],
+                                     secret: Option[String],
+                                     events: List[String],
+                                     enabled: Boolean,
+                                     ownerId: Option[UUID],
+                                     channelId: Option[String],
+                                     channelName: Option[String],
+                                     createdBy: Option[UUID])
+
 /** 送信待ちの1件（通知先の設定を合わせて読む）. allowed は、設定した人がまだ送ってよい人か（HookStore.allowed）. */
 final case class HookDelivery(id: UUID, event: String, payload: Json, attempts: Int, allowed: Boolean, hook: HookRow)
 
@@ -43,14 +59,41 @@ final case class HookSave(kind: String,
                           channelId: Option[String],
                           channelName: Option[String])
 
-/** カレンダーの通知先（stui のチャンネル・stui の受信 Webhook・Webhook）と送信待ち. */
-final class HookStore(xa: Transactor[IO]) extends TxStore(xa) {
+/**
+ * カレンダーの通知先（stui のチャンネル・stui の受信 Webhook・Webhook）と送信待ち.
+ * 送り先の URL と署名の鍵は暗号化して持つ（url_enc・secret_enc. Secrets）.
+ */
+final class HookStore(xa: Transactor[IO], secrets: Secrets) extends TxStore(xa) {
 
   /** 送信を諦めるまでの回数. */
   val MaxAttempts = 8
 
   private val cols =
-    fr"h.id, h.calendar_id, h.kind, h.name, h.url, h.secret, h.events, h.enabled, h.owner_id, h.channel_id, h.channel_name, h.created_by"
+    fr"""h.id, h.calendar_id, h.kind, h.name, h.url_enc, h.url, h.secret_enc, h.secret, h.events, h.enabled, h.owner_id,
+        h.channel_id, h.channel_name, h.created_by"""
+
+  /** 暗号文を開いた行（開けない値は空. 送ると失敗の記録に残る）. */
+  private def open(r: HookRaw): HookRow = {
+    def col(c: String, enc: Option[String], plain: Option[String]) =
+      secrets.open("calendar_hook", c, r.id)(enc, plain).getOrElse("")
+    HookRow(
+      r.id,
+      r.calendarId,
+      r.kind,
+      r.name,
+      col("url_enc", r.urlEnc, r.url),
+      col("secret_enc", r.secretEnc, r.secret),
+      r.events,
+      r.enabled,
+      r.ownerId,
+      r.channelId,
+      r.channelName,
+      r.createdBy
+    )
+  }
+
+  private def seal(id: UUID, column: String, v: String): Option[String] =
+    secrets.sealOpt("calendar_hook", column, id)(v)
 
   /**
    * 送ってよい通知先か（別名 h）: 送り先を決めた人（created_by）と、stui の連携を使う人（owner_id）が、
@@ -68,25 +111,39 @@ final class HookStore(xa: Transactor[IO]) extends TxStore(xa) {
 
   def list(calendarId: UUID): IO[List[HookRow]] =
     tx((fr"select" ++ cols ++ fr"from calendar_hook h where h.calendar_id = $calendarId order by h.created_at").query[
-      HookRow
-    ].to[List])
+      HookRaw
+    ].map(open).to[List])
 
   def get(id: UUID): IO[Option[HookRow]] =
-    tx((fr"select" ++ cols ++ fr"from calendar_hook h where h.id = $id").query[HookRow].option)
+    tx((fr"select" ++ cols ++ fr"from calendar_hook h where h.id = $id").query[HookRaw].map(open).option)
 
+  /** 作る（URL・署名の鍵は暗号化して持ち、平文の列は空にする）. */
   def create(calendarId: UUID, s: HookSave, secret: String, by: UUID): IO[UUID] = tx {
     val id = UUID.randomUUID()
-    sql"""insert into calendar_hook (id, calendar_id, kind, name, url, secret, events, enabled, owner_id, channel_id, channel_name, created_by)
-          values ($id, $calendarId, ${s.kind}, ${s.name}, ${s.url}, $secret, ${s.events.toArray}, ${s.enabled},
+    sql"""insert into calendar_hook (id, calendar_id, kind, name, url, url_enc, secret, secret_enc, events, enabled,
+                                     owner_id, channel_id, channel_name, created_by)
+          values ($id, $calendarId, ${s.kind}, ${s.name}, null, ${seal(id, "url_enc", s.url)}, null,
+                  ${seal(id, "secret_enc", secret)}, ${s.events.toArray}, ${s.enabled},
                   ${s.ownerId}, ${s.channelId}, ${s.channelName}, $by)""".update.run.as(id)
   }
 
   /** 変える（種類を変えたら secret も作り直したものにする. 変えた人を、送り先を決めた人にする）. */
   def update(id: UUID, s: HookSave, secret: String, by: UUID): IO[Unit] = tx(
-    sql"""update calendar_hook set kind = ${s.kind}, name = ${s.name}, url = ${s.url}, secret = $secret,
+    sql"""update calendar_hook set kind = ${s.kind}, name = ${s.name}, url = null, url_enc = ${seal(
+        id,
+        "url_enc",
+        s.url
+      )},
+          secret = null, secret_enc = ${seal(id, "secret_enc", secret)},
           events = ${s.events.toArray}, enabled = ${s.enabled}, owner_id = ${s.ownerId},
           channel_id = ${s.channelId}, channel_name = ${s.channelName}, created_by = $by where id = $id""".update.run.void
   )
+
+  /** 署名の鍵だけを作り直す. */
+  def setSecret(id: UUID, secret: String): IO[Unit] =
+    tx(
+      sql"update calendar_hook set secret = null, secret_enc = ${seal(id, "secret_enc", secret)} where id = $id".update.run.void
+    )
 
   /** カレンダーの名前（本文に載せる）. */
   def calendarName(id: UUID): IO[Option[String]] =
@@ -137,7 +194,9 @@ final class HookStore(xa: Transactor[IO]) extends TxStore(xa) {
       (fr"select d.id, d.event, d.payload, d.attempts," ++ allowed ++ fr"," ++ cols ++
         fr"""from calendar_hook_delivery d join calendar_hook h on h.id = d.hook_id
             where d.done_at is null and not d.failed and d.not_before <= now()
-            order by d.not_before limit $batch for update of d skip locked""").query[HookDelivery].to[List]
+            order by d.not_before limit $batch for update of d skip locked""")
+        .query[(UUID, String, Json, Int, Boolean, HookRaw)]
+        .map((id, e, p, n, ok, h) => HookDelivery(id, e, p, n, ok, open(h))).to[List]
     )(d =>
       if !d.allowed then IO.pure((OutboxResult.Skip(HookStore.NotAllowed), None))
       else send(d).handleError(e => (OutboxResult.Retry(e.getClass.getSimpleName), None))

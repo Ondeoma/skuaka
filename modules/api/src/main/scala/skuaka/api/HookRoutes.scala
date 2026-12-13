@@ -27,6 +27,7 @@ final class HookRoutes(hooks: HookService,
     case req @ PUT -> Root / "api" / "hooks" / UuidVar(id) => putHook(req, id)
     case req @ DELETE -> Root / "api" / "hooks" / UuidVar(id) => deleteHook(req, id)
     case req @ POST -> Root / "api" / "hooks" / UuidVar(id) / "test" => postHookTest(req, id)
+    case req @ POST -> Root / "api" / "hooks" / UuidVar(id) / "secret" => postHookSecret(req, id)
     case req @ GET -> Root / "api" / "hooks" / UuidVar(id) / "deliveries" => getHookDeliveries(req, id)
     case req @ GET -> Root / "api" / "integrations" / "stui" / "channels" => getStuiChannels(req)
   }
@@ -40,7 +41,13 @@ final class HookRoutes(hooks: HookService,
         body[HookReq](req)(r =>
           hooks.check(p.user, r, None).flatMap {
             case Left(m) => err(ErrorCode.HookInvalid, m)
-            case Right((s, secret)) => hooks.store.create(id, s, secret, p.user.id) *> list(p, id).flatMap(Created(_))
+            case Right((s, secret)) =>
+              hooks.store.create(
+                id,
+                s,
+                secret,
+                p.user.id
+              ).flatMap(h => list(p, id, Some(h -> secret))).flatMap(Created(_))
           }
         )
       )
@@ -53,7 +60,9 @@ final class HookRoutes(hooks: HookService,
           hooks.check(p.user, r, Some(h)).flatMap {
             case Left(m) => err(ErrorCode.HookInvalid, m)
             case Right((s, secret)) =>
-              hooks.store.update(id, s, secret, p.user.id) *> list(p, h.calendarId).flatMap(Ok(_))
+              // 署名の鍵を作り直したとき（種類を Webhook に変えた）だけ返す
+              val fresh = Option.when(secret.nonEmpty && secret != h.secret)(id -> secret)
+              hooks.store.update(id, s, secret, p.user.id) *> list(p, h.calendarId, fresh).flatMap(Ok(_))
           }
         )
       )
@@ -65,6 +74,18 @@ final class HookRoutes(hooks: HookService,
   // テストの通知を積む（10秒ほどで送る. 結果は deliveries で見る）
   private def postHookTest(req: Request[IO], id: UUID): IO[Response[IO]] =
     authed(req)(u => withHook(u, id)(h => hooks.ping(h, u) *> Accepted()))
+
+  // 署名の秘密の値を作り直す（前の値は使えなくなる. 新しい値は、この応答でだけ返す）
+  private def postHookSecret(req: Request[IO], id: UUID): IO[Response[IO]] =
+    authedBy(req)(p =>
+      withHook(p.user, id) { h =>
+        if h.kind != HookKind.Url then err(ErrorCode.HookHasNoSecret)
+        else {
+          val secret = hooks.newSecret
+          hooks.store.setSecret(id, secret) *> list(p, h.calendarId, Some(id -> secret)).flatMap(Ok(_))
+        }
+      }
+    )
 
   private def getHookDeliveries(req: Request[IO], id: UUID): IO[Response[IO]] =
     authed(req)(u => withHook(u, id)(h => hooks.store.deliveries(h.id, 20).flatMap(Ok(_))))
@@ -82,30 +103,37 @@ final class HookRoutes(hooks: HookService,
 
   /**
    * 通知先の一覧（最後の送信と、stui の連携を使う人・送り先を決めた人を付ける）.
-   * Webhook の URL と署名の鍵は、参照のみの API トークン・read の連携には返さない.
+   * URL は、参照のみの API トークン・read の連携には返さない（stui の受信 Webhook の URL は伏せて返す）.
+   * 署名の鍵は返さない. fresh（作った・作り直した通知先と、その鍵）だけ、その応答で返す.
    */
-  private def list(p: Principal, calendarId: UUID): IO[List[HookDto]] =
+  private def list(p: Principal, calendarId: UUID, fresh: Option[(UUID, String)] = None): IO[List[HookDto]] =
     hooks.store.list(calendarId).flatMap { hs =>
       (
         hooks.store.lastDeliveries(hs.map(_.id)),
         users.briefsOf(hs.flatMap(h => h.ownerId.toList ++ h.createdBy))
       ).mapN {
         (last, byId) =>
-          def secret(h: HookRow, v: String) = if h.kind == HookKind.Url && p.canWrite then v else ""
+          def url(h: HookRow) = h.kind match {
+            case _ if !p.canWrite => ""
+            case HookKind.Url => h.url
+            case HookKind.StuiHook if h.url.nonEmpty => sbirds.auth.SecretBox.maskUrl(h.url)
+            case _ => ""
+          }
           hs.map(h =>
             HookDto(
               h.id,
               h.kind,
               h.name,
-              secret(h, h.url),
-              secret(h, h.secret),
+              url(h),
+              fresh.collect { case (h.id, s) if p.canWrite => s }.getOrElse(""),
               h.events,
               h.enabled,
               h.channelId,
               h.channelName,
               h.ownerId.flatMap(byId.get),
               last.get(h.id),
-              h.createdBy.flatMap(byId.get)
+              h.createdBy.flatMap(byId.get),
+              h.kind == HookKind.Url && h.secret.nonEmpty
             )
           )
       }

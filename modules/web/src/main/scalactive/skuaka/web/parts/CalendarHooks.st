@@ -14,7 +14,9 @@ case class State(hooks: RV[List[HookDto]] = RV(Nil),
                  kind: RV[String] = RV(HookKind.Stui), name: RV[String] = RV(""), url: RV[String] = RV(""),
                  events: RV[Set[String]] = RV(HookEvent.all.toSet), enabled: RV[Boolean] = RV(true),
                  channelId: RV[String] = RV(""), channels: RV[List[StuiChannelDto]] = RV(Nil), channelError: RV[String] = RV(""),
-                 log: RV[Option[(UUID, List[HookDeliveryDto])]] = RV(None), act: ActionState = useAction())
+                 log: RV[Option[(UUID, List[HookDeliveryDto])]] = RV(None),
+                 // 作った・作り直した署名の秘密の値（通知先の名前と値. その応答でだけ受け取るので、閉じたら二度と表示しない）
+                 revealed: RV[Option[(String, String)]] = RV(None), act: ActionState = useAction())
 
 def initState(props: Props) = State()
 
@@ -55,7 +57,9 @@ def startNew(s: State): Unit = {
 
 def startEdit(s: State, h: HookDto): Unit = {
   s.editing := Some(Some(h.id))
-  s.kind := h.kind; s.name := h.name; s.url := h.url; s.events := h.events.toSet; s.enabled := h.enabled
+  // stui の受信 Webhook の URL は伏せて返ってくるので、入れ直したときだけ送る
+  s.kind := h.kind; s.name := h.name; s.url := (if (h.kind == HookKind.StuiHook) "" else h.url)
+  s.events := h.events.toSet; s.enabled := h.enabled
   s.channelId := h.channelId.getOrElse("")
   loadChannels(s)
 }
@@ -70,8 +74,22 @@ def save(s: State, props: Props): Unit = if (!s.act.busy.v) {
     case Some(id) => Api.updateHook(id, req)
     case None     => Api.createHook(props.calId, req)
   }
-  Toasts.report(s.act.run(f)) { hs => s.hooks := hs; s.editing := None; Toasts.show("通知先を保存しました") }
+  Toasts.report(s.act.run(f)) { hs => s.editing := None; received(s, hs); Toasts.show("通知先を保存しました") }
 }
+
+/** 一覧を受け取る（署名の秘密の値が入っていれば、今だけ表示する）. */
+def received(s: State, hs: List[HookDto]): Unit = {
+  s.hooks := hs
+  hs.find(_.secret.nonEmpty).foreach(h => s.revealed := Some(h.name -> h.secret))
+}
+
+def regenerate(s: State, h: HookDto): Unit =
+  Dialog.confirm(s"「${h.name}」の署名の秘密の値を作り直しますか？（今の値では検証できなくなります）", "作り直す")(
+    Toasts.report(Api.regenerateHookSecret(h.id)) { hs => s.editing := None; received(s, hs) }
+  )
+
+def revealedName(s: State) = s.revealed.mapC(_.fold("")(_._1))
+def revealedSecret(s: State) = s.revealed.mapC(_.fold("")(_._2))
 
 def remove(s: State, props: Props, h: HookDto): Unit =
   Dialog.confirm(s"通知先「${h.name}」を消しますか？", "消す")(Toasts.report(Api.deleteHook(h.id))(_ => reload(s, props)))
@@ -88,7 +106,7 @@ def logOpen(s: State, h: HookDto) = s.log.mapC(_.exists(_._1 == h.id))
 
 def target(h: HookDto): String = h.kind match {
   case HookKind.Stui => s"#${h.channelName.getOrElse("")}" + h.owner.fold("")(o => s"（${o.name} さんの連携で投稿）")
-  case HookKind.StuiHook => "受信 Webhook"
+  case HookKind.StuiHook => if (h.url.isEmpty) "受信 Webhook" else s"受信 Webhook（${h.url}）"
   case _ => h.url
 }
 /** 送り先を決めた人（その人が共有から外れる・閲覧に下がると、通知先は止まる）. */
@@ -155,7 +173,7 @@ val events: List[String] = HookEvent.all
         <label class="field"><span>送り先の URL（https://）</span>
           <input type="url" v-model="s.url" placeholder="https://example.com/hooks/skuaka"></label>
         <p class="muted small">予定の内容を JSON で POST します。X-Skuaka-Signature（sha256=…）に、本文を秘密の値で署名した値を付けます。
-          秘密の値は保存した後に表示します。</p>
+          秘密の値は、作ったときに一度だけ表示します（分からなくなったら作り直してください）。</p>
       </template>
       <label class="field"><span>名前（任意）</span><input type="text" v-model="s.name" maxlength="100"></label>
       <div class="field"><span>送るできごと</span>
@@ -168,12 +186,15 @@ val events: List[String] = HookEvent.all
       </div>
     </form>
     <template v-for="h in s.hooks">
-      <div v-if='h.kind == HookKind.Url && s.editing.v.contains(Some(h.id))' class="field secret">
-        <span>署名の秘密の値（{{ h.name }}）</span>
-        <div class="row"><input type="text" class="grow" readonly :value="h.secret">
-          <button type="button" @click='Dom.copy(h.secret, "秘密の値をコピーしました")'>コピー</button></div>
-      </div>
+      <p v-if='h.hasSecret && s.editing.v.contains(Some(h.id))'>
+        <button type="button" class="small" @click="regenerate(s, h)">署名の秘密の値を作り直す</button></p>
     </template>
+    <div v-if="s.revealed.v.isDefined" class="field secret">
+      <span>署名の秘密の値（{{ revealedName(s) }}）. この画面を閉じると二度と表示しません。控えてください</span>
+      <div class="row"><input type="text" class="grow" readonly :value="revealedSecret(s)">
+        <button type="button" @click='Dom.copy(revealedSecret(s).v, "秘密の値をコピーしました")'>コピー</button>
+        <button type="button" @click="s.revealed := None">閉じる</button></div>
+    </div>
   </div>
 </template>
 

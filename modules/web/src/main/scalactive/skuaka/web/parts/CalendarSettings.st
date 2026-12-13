@@ -122,9 +122,8 @@ val linkAccesses: List[(String, String)] = List(CalRole.Busy, CalRole.View).map(
         <h3>購読</h3>
         <p class="muted small">iCalendar の URL を購読したカレンダーです。予定は読み取りだけで、1時間ごとに読み直します。
           購読をやめるには「カレンダーを削除」を押します（元のカレンダーの予定は消えません）。</p>
-        <div class="field"><span>iCalendar の URL</span>
-          <div class="row"><input type="text" class="grow" readonly :value="subUrl(props)">
-            <button @click='Dom.copy(subUrl(props).v, "URL をコピーしました")'>コピー</button></div>
+        <div class="field"><span>iCalendar の URL（URL そのものが鍵になることがあるので、伏せて表示します）</span>
+          <input type="text" readonly :value="subUrl(props)">
         </div>
         <p class="small">最後に読んだ時刻: {{ syncedText(props) }}</p>
         <p v-if="hasSyncError(props)" class="error small">読めませんでした: {{ syncError(props) }}</p>

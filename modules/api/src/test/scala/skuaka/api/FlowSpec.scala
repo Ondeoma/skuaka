@@ -15,7 +15,7 @@ import org.http4s.client.Client
 import org.http4s.headers.{Cookie, Location}
 import org.http4s.implicits.*
 import org.typelevel.ci.CIString
-import sbirds.auth.{OidcClient, OidcConfig}
+import sbirds.auth.{OidcClient, OidcConfig, SecretBox}
 import skuaka.db.*
 import doobie.implicits.*
 import doobie.postgres.implicits.*
@@ -171,6 +171,11 @@ class FlowSpec extends munit.CatsEffectSuite {
     }
   }
 
+  // 秘密の値の暗号化（APP_SECRET の鍵）
+  private val appSecret = "test-app-secret-0123456789-abcdef"
+  private val box = skuaka.auth.SecretBox(appSecret)
+  private val secrets = new Secrets(box)
+
   /** IdP とアプリ（ルート）を用意する. DB はまっさらにする. */
   private val fixture = ResourceSuiteLocalFixture(
     "app",
@@ -188,10 +193,9 @@ class FlowSpec extends munit.CatsEffectSuite {
         Client.fromHttpApp(idp.routes.orNotFound)
       ))
     } yield {
-      val users = new UserStore(xa); val cals = new CalendarStore(xa, users); val events = new EventStore(xa)
+      val users = new UserStore(xa); val cals = new CalendarStore(xa, users, secrets); val events = new EventStore(xa)
       val sess = new SessionAuth(users, apiCfg)
       val tokens = new sbirds.links.IntegrationTokenStore(xa)
-      val box = skuaka.auth.SecretBox("test-app-secret-0123456789")
       val skaka = new SkakaService(new sbirds.links.LinkClient(
         sbirds.links.LinkConfig("skaka", skakaUrl, skakaUrl, "skuaka", "skuaka-test-secret-0123456789", "read write"),
         Client.fromHttpApp(fakeSkaka.orNotFound),
@@ -206,7 +210,7 @@ class FlowSpec extends munit.CatsEffectSuite {
       ))
       hookService =
         new HookService(
-          new HookStore(xa),
+          new HookStore(xa, secrets),
           Some(stui),
           hookHttp,
           NetGuard.Policy.allowAll,
@@ -1065,7 +1069,7 @@ class FlowSpec extends munit.CatsEffectSuite {
       _ = assert(s1.connected)
       // トークンは暗号化して保存する
       enc <- sql"select token_enc from integration_token".query[String].to[List].transact(xa)
-      _ = assert(enc.nonEmpty && enc.forall(e => e.startsWith("v1:") && !e.contains("skaka_test")), enc)
+      _ = assert(enc.nonEmpty && enc.forall(e => e.startsWith(box.currentPrefix) && !e.contains("skaka_test")), enc)
       // 会議室を付ける（場所に URL を足す）
       e1 <- call(a, Method.POST, "/api/events", Some(ev(cal.id, "設計レビュー", "会議室A", true).asJson)).flatMap(json[EventDto])
       url = s"$skakaUrl/r/room-1"
@@ -1258,8 +1262,8 @@ class FlowSpec extends munit.CatsEffectSuite {
       )
       h2 <- call(a, Method.POST, hooksPath, hookReq(HookKind.StuiHook, s"$stuiUrl/hooks/abc", List(HookEvent.Created)))
         .flatMap(json[List[HookDto]])
-      // stui の受信 Webhook の URL は返さない
-      _ = assertEquals(h2.find(_.kind == HookKind.StuiHook).map(_.url), Some(""))
+      // stui の受信 Webhook の URL は伏せて返す（ホストと末尾の 4 文字）
+      _ = assertEquals(h2.find(_.kind == HookKind.StuiHook).map(_.url), Some("http://stui.test/…/abc"))
       // 形の違う URL・https 以外・送るできごとなしは断る
       bad <- List(
         hookReq(HookKind.StuiHook, s"$stuiUrl/api/hooks"),
@@ -1276,7 +1280,14 @@ class FlowSpec extends munit.CatsEffectSuite {
       )
         .flatMap(json[List[HookDto]])
       urlHook = h3.find(_.kind == HookKind.Url).get
-      _ = assert(urlHook.secret.length >= 24 && urlHook.url == "http://hooks.test/recv", urlHook)
+      // 署名の秘密の値は、作ったときの応答でだけ返す（ほかの通知先・一覧では空）
+      _ = assert(urlHook.secret.length >= 24 && urlHook.url == "http://hooks.test/recv" && urlHook.hasSecret, urlHook)
+      _ = assertEquals(h3.filter(_.id != urlHook.id).map(_.secret).filter(_.nonEmpty), Nil)
+      again <- call(a, Method.GET, hooksPath).flatMap(json[List[HookDto]])
+      _ = assertEquals(
+        again.map(h => (h.kind, h.secret, h.hasSecret)).find(_._1 == HookKind.Url),
+        Some((HookKind.Url, "", true))
+      )
       // 閲覧だけの人は通知先を見られない. 変更の権限があれば見られる
       _ <- call(
         a,
@@ -1580,7 +1591,7 @@ class FlowSpec extends munit.CatsEffectSuite {
         Some(SubscribeReq("webcal://ics.test/moved.ics").asJson)
       ).flatMap(json[CalendarDto])
       _ = assertEquals(cal.name, "外部の予定")
-      _ = assertEquals(cal.subscription.flatMap(_.url), Some("https://ics.test/moved.ics"))
+      _ = assertEquals(cal.subscription.flatMap(_.url), Some("https://ics.test/….ics")) // 伏せて返す
       _ = assert(!cal.writable)
       occ <- december(t)
       mine = occ.filter(_.calendarId == cal.id)
@@ -2075,6 +2086,164 @@ class FlowSpec extends munit.CatsEffectSuite {
       _ = assertEquals(f3.status, Status.Ok)
       out <- app.run(Request[IO](Method.POST, uri"/auth/logout").putHeaders(Cookie(RequestCookie("skuaka_session", t))))
       _ = assertEquals(out.status, Status.Forbidden)
+    } yield ()
+  }
+
+  /** 前の形（v1: AAD なし、鍵は SHA-256(salt + APP_SECRET)）の暗号文. */
+  private def legacyV1(plain: String): String = {
+    val key =
+      java.security.MessageDigest.getInstance("SHA-256").digest(("skuaka-secret-box:" + appSecret).getBytes("UTF-8"))
+    val iv = Array.fill[Byte](12)(7)
+    val c = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+    c.init(
+      javax.crypto.Cipher.ENCRYPT_MODE,
+      new javax.crypto.spec.SecretKeySpec(key, "AES"),
+      new javax.crypto.spec.GCMParameterSpec(128, iv)
+    )
+    "v1:" + java.util.Base64.getEncoder.encodeToString(iv ++ c.doFinal(plain.getBytes("UTF-8")))
+  }
+
+  test("秘密の値の暗号化: DB に平文を残さない. 前の形（平文・v1）は起動のときに v2 に移す. 別の行の暗号文は開けない. 署名の鍵は作ったときだけ返す") {
+    val (_, _, xa) = fixture()
+    val hookStore = new HookStore(xa, secrets)
+    val cals = new CalendarStore(xa, new UserStore(xa), secrets)
+    def isV2(v: Option[String]) = v.exists(_.startsWith(box.currentPrefix))
+    type Row = (Option[String], Option[String], Option[String], Option[String])
+    def hookRow(id: UUID): IO[Row] =
+      sql"select url, url_enc, secret, secret_enc from calendar_hook where id = $id".query[Row].unique.transact(xa)
+    def calRow(id: UUID): IO[Row] =
+      sql"select public_token, public_token_enc, source_url, source_url_enc from calendar where id = $id".query[
+        Row
+      ].unique
+        .transact(xa)
+    for {
+      t <- login("暗号 化子", "enc@secret.example.com")
+      me <- meOf(t)
+      cal <- primaryOf(t)
+      hooksPath = s"/api/calendars/${cal.id}/hooks"
+      hs <- call(
+        t,
+        Method.POST,
+        hooksPath,
+        Some(HookReq(HookKind.Url, "", "http://hooks.test/enc", HookEvent.all, true).asJson)
+      )
+        .flatMap(json[List[HookDto]])
+      h = hs.find(_.kind == HookKind.Url).getOrElse(fail("no hook"))
+      hs2 <- call(
+        t,
+        Method.POST,
+        hooksPath,
+        Some(HookReq(HookKind.StuiHook, "", s"$stuiUrl/hooks/secret-token-1", HookEvent.all, true).asJson)
+      ).flatMap(json[List[HookDto]])
+      sh = hs2.find(_.kind == HookKind.StuiHook).getOrElse(fail("no stui hook"))
+      _ = assertEquals(hs2.map(_.secret).filter(_.nonEmpty), Nil)
+      pub <- call(t, Method.POST, s"/api/calendars/${cal.id}/public", Some(PublicLinkReq(CalRole.View).asJson))
+        .flatMap(json[CalendarDto])
+      token = pub.publicLink.getOrElse(fail("no link")).pageUrl.split("/p/").last
+      _ = icsBody.set(ics(("enc1", "暗号", "20261207")))
+      sub <- call(
+        t,
+        Method.POST,
+        "/api/calendars/subscribe",
+        Some(SubscribeReq("https://ics.test/cal.ics?key=abcd1234").asJson)
+      ).flatMap(json[CalendarDto])
+      // 購読の URL は伏せて返す
+      _ = assertEquals(sub.subscription.flatMap(_.url), Some("https://ics.test/…1234"))
+      // DB には暗号文（v2）だけ. 公開リンクの値はハッシュで持つ
+      r1 <- hookRow(h.id)
+      _ = assert(r1._1.isEmpty && isV2(r1._2) && r1._3.isEmpty && isV2(r1._4), r1)
+      r2 <- hookRow(sh.id)
+      _ = assert(r2._1.isEmpty && isV2(r2._2) && r2._3.isEmpty && r2._4.isEmpty, r2)
+      c1 <- calRow(cal.id)
+      _ = assert(c1._1.isEmpty && isV2(c1._2), c1)
+      hash <- sql"select public_token_hash from calendar where id = ${cal.id}".query[Option[String]].unique.transact(xa)
+      _ = assertEquals(hash, Some(SecretBox.hash(token)))
+      c2 <- calRow(sub.id)
+      _ = assert(c2._3.isEmpty && isV2(c2._4), c2)
+      got <- hookStore.get(h.id)
+      _ = assertEquals(got.map(g => (g.url, g.secret)), Some(("http://hooks.test/enc", h.secret)))
+      gotSh <- hookStore.get(sh.id)
+      _ = assertEquals(gotSh.map(_.url), Some(s"$stuiUrl/hooks/secret-token-1"))
+      feed <- call("", Method.GET, s"/ics/$token.ics")
+      _ = assertEquals(feed.status, Status.Ok)
+      // 前の形: 平文の列と v1 の暗号文. 移す前も読める
+      _ <-
+        sql"""update calendar_hook set url = 'http://hooks.test/legacy', url_enc = null, secret = 'legacy-secret', secret_enc = null
+                 where id = ${h.id}""".update.run.transact(xa)
+      _ <- sql"""update calendar set public_token = 'legacy-token', public_token_hash = null, public_token_enc = null
+                 where id = ${cal.id}""".update.run.transact(xa)
+      _ <-
+        sql"update calendar set source_url = 'https://ics.test/legacy.ics', source_url_enc = null where id = ${sub.id}"
+          .update.run.transact(xa)
+      _ <- sql"""insert into integration_token (user_id, provider, token_enc) values (${me.id}, 'skaka', ${legacyV1(
+          "old-token"
+        )})
+                 on conflict (user_id, provider) do update set token_enc = excluded.token_enc""".update.run.transact(xa)
+      before <- hookStore.get(h.id)
+      _ = assertEquals(before.map(_.secret), Some("legacy-secret"))
+      legacyFeed <- call("", Method.GET, "/ics/legacy-token.ics")
+      _ = assertEquals(legacyFeed.status, Status.Ok)
+      // 起動のときの処理: 平文を暗号化して移し、v1 を v2 に書き直す
+      _ <- SecretJobs.run(xa, new JobLock(xa, "test-node"), box)
+      r3 <- hookRow(h.id)
+      _ = assert(r3._1.isEmpty && isV2(r3._2) && r3._3.isEmpty && isV2(r3._4), r3)
+      c3 <- calRow(cal.id)
+      _ = assert(c3._1.isEmpty && isV2(c3._2), c3)
+      c4 <- calRow(sub.id)
+      _ = assert(c4._3.isEmpty && isV2(c4._4), c4)
+      after <- hookStore.get(h.id)
+      _ = assertEquals(after.map(g => (g.url, g.secret)), Some(("http://hooks.test/legacy", "legacy-secret")))
+      it <-
+        sql"select token_enc from integration_token where user_id = ${me.id} and provider = 'skaka'".query[String].unique
+          .transact(xa)
+      _ = assertEquals(
+        (
+          isV2(Some(it)),
+          box.decrypt(it, sbirds.links.LinkClient.tokenContext(me.id, "skaka"))
+        ),
+        (true, Some("old-token"))
+      )
+      moved <- call("", Method.GET, "/ics/legacy-token.ics")
+      _ = assertEquals(moved.status, Status.Ok)
+      mine <- primaryOf(t)
+      _ = assert(mine.publicLink.exists(_.pageUrl.endsWith("/p/legacy-token")), mine)
+      subs <- call(t, Method.GET, "/api/calendars").flatMap(json[List[CalendarDto]])
+      _ = assertEquals(subs.find(_.id == sub.id).flatMap(_.subscription).flatMap(_.url), Some("https://ics.test/….ics"))
+      // 別の行の暗号文を写しても開けない
+      _ <-
+        sql"update calendar_hook set url_enc = (select url_enc from calendar_hook where id = ${h.id}) where id = ${sh.id}"
+          .update.run.transact(xa)
+      copied <- hookStore.get(sh.id)
+      _ = assertEquals(copied.map(_.url), Some(""))
+      // 署名の秘密の値: 一覧では返さない. 作り直したときだけ返す（Webhook の通知先だけ）
+      list <- call(t, Method.GET, hooksPath).flatMap(json[List[HookDto]])
+      _ = assertEquals(list.map(x => (x.id, x.secret, x.hasSecret)).toSet, Set((h.id, "", true), (sh.id, "", false)))
+      re <- call(t, Method.POST, s"/api/hooks/${h.id}/secret").flatMap(json[List[HookDto]])
+      fresh = re.find(_.id == h.id).map(_.secret).getOrElse("")
+      _ = assert(fresh.length >= 24 && fresh != "legacy-secret", re)
+      stored <- hookStore.get(h.id)
+      _ = assertEquals(stored.map(_.secret), Some(fresh))
+      noSecret <- call(t, Method.POST, s"/api/hooks/${sh.id}/secret")
+      _ = assertEquals(noSecret.status, Status.BadRequest)
+      put <- call(
+        t,
+        Method.PUT,
+        s"/api/hooks/${h.id}",
+        Some(HookReq(HookKind.Url, "名前", "", HookEvent.all, true).asJson)
+      ).flatMap(json[List[HookDto]])
+      _ = assertEquals(put.map(_.secret).filter(_.nonEmpty), Nil)
+      // 伏せた URL のまま保存しても、今の URL のまま
+      _ <-
+        sql"update calendar_hook set url_enc = ${secrets.seal("calendar_hook", "url_enc", sh.id)(s"$stuiUrl/hooks/secret-token-1")} where id = ${sh.id}"
+          .update.run.transact(xa)
+      _ <- call(
+        t,
+        Method.PUT,
+        s"/api/hooks/${sh.id}",
+        Some(HookReq(HookKind.StuiHook, "受信", sh.url, HookEvent.all, true).asJson)
+      ).flatMap(json[List[HookDto]])
+      kept <- hookStore.get(sh.id)
+      _ = assertEquals(kept.map(_.url), Some(s"$stuiUrl/hooks/secret-token-1"))
     } yield ()
   }
 

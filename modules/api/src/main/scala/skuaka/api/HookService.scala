@@ -124,14 +124,15 @@ final class HookService(val store: HookStore,
    *    チャンネルを変えずに、ほかの人が名前・送るできごとなどを変えたときは、もとの人のまま
    *  - stui_hook: stui の受信 Webhook の URL（/hooks/…）
    *  - url: https の URL（WEBHOOK_ALLOW_HTTP なら http も）. secret は署名の鍵（種類を変えたときに作る）
-   * URL は、変えるときに空なら今の URL のまま. 内部のアドレスは WEBHOOK_ALLOW_INTERNAL に書いたものだけ.
+   * URL は、変えるときに空か伏せた形のままなら今の URL のまま. 内部のアドレスは WEBHOOK_ALLOW_INTERNAL に書いたものだけ.
    */
   def check(u: User, r: HookReq, old: Option[HookRow]): IO[Either[String, (HookSave, String)]] = {
     val events = HookEvent.all.filter(r.events.contains)
     val name = r.name.trim
     val keptUrl = old.filter(_.kind == r.kind).map(_.url).getOrElse("")
-    val url = Option(r.url.trim).filter(_.nonEmpty).getOrElse(keptUrl)
-    val secret = old.filter(_.kind == r.kind).map(_.secret).filter(_.nonEmpty).getOrElse(Crypto.randomToken(24))
+    // 空か、伏せた形（SecretBox.maskUrl）のまま送り返されたら今の URL のまま
+    val url = Option(r.url.trim).filter(_.nonEmpty).map(sbirds.auth.SecretBox.unmaskUrl(_, keptUrl)).getOrElse(keptUrl)
+    val secret = old.filter(_.kind == r.kind).map(_.secret).filter(_.nonEmpty).getOrElse(newSecret)
     def save(n: String, url: String = "", owner: Option[UUID] = None, ch: Option[(String, String)] = None) =
       HookSave(r.kind, n.take(100), url, events, r.enabled, owner, ch.map(_._1), ch.map(_._2))
     if !HookKind.all.contains(r.kind) then IO.pure(Left("通知先の種類が正しくありません"))
@@ -155,6 +156,9 @@ final class HookService(val store: HookStore,
           ))
       }
   }
+
+  /** 署名の秘密の値を作る. */
+  def newSecret: String = Crypto.randomToken(24)
 
   private def checkStui(u: User, r: HookReq, old: Option[HookRow]): IO[Either[String, (UUID, (String, String))]] = {
     val ch = r.channelId.map(_.trim).filter(_.nonEmpty)

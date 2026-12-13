@@ -18,6 +18,8 @@ object Member {
 
   /** 予定に対する権限（購読したカレンダーの予定は、所有者でも閲覧だけ）. */
   def eventRole(c: String, m: String): Fragment =
-    Fragment.const(s"(case when $c.source_url is not null and $m.role in ('edit', 'owner') then 'view' else ") ++
+    Fragment.const(
+      s"(case when ($c.source_url_enc is not null or $c.source_url is not null) and $m.role in ('edit', 'owner') then 'view' else "
+    ) ++
       role(c, m) ++ Fragment.const(" end)")
 }

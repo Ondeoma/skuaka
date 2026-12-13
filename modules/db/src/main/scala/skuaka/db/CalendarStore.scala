@@ -6,6 +6,7 @@ import cats.syntax.all.*
 import doobie.*
 import doobie.implicits.*
 import doobie.postgres.implicits.*
+import sbirds.auth.SecretBox
 import skuaka.shared.*
 
 import java.util.UUID
@@ -54,13 +55,35 @@ object CalendarStore {
   val MaxOwned = 100
 }
 
-/** カレンダー・共有の相手・表示の設定. */
-final class CalendarStore(xa: Transactor[IO], users: UserStore) extends TxStore(xa) {
+/**
+ * カレンダー・共有の相手・表示の設定.
+ * 公開リンクの値は、引くためのハッシュ（public_token_hash）と表示し直すための暗号文（public_token_enc）で持ち、
+ * 購読する iCalendar の URL は暗号文（source_url_enc）で持つ（Secrets）.
+ */
+final class CalendarStore(xa: Transactor[IO], users: UserStore, secrets: Secrets) extends TxStore(xa) {
 
+  // public_token・source_url は移す前の平文. 末尾の 2 つの暗号文と合わせて open で開く
   private val cols =
     fr"c.id, c.owner_id, c.name, c.description, c.color, c.is_primary, c.public_token, c.public_access, c.team_access," ++
       Member.role("c", "m") ++
-      fr", m.role = 'team', m.color, m.visible, c.source_url, c.source_synced_at, c.source_error"
+      fr", m.role = 'team', m.color, m.visible, c.source_url, c.source_synced_at, c.source_error," ++
+      fr"c.public_token_enc, c.source_url_enc"
+
+  /** 購読したカレンダーか（別名 c）. */
+  private val subscribedSql = fr"(c.source_url_enc is not null or c.source_url is not null)"
+
+  private def openToken(id: UUID, enc: Option[String], plain: Option[String]): Option[String] =
+    secrets.open("calendar", "public_token_enc", id)(enc, plain)
+
+  /** 購読の URL を開く（開けなくても購読したカレンダーのままにする. 読み直しは失敗の理由に残る）. */
+  private def openSource(id: UUID, enc: Option[String], plain: Option[String]): Option[String] =
+    secrets.open("calendar", "source_url_enc", id)(enc, plain).orElse(enc.as(""))
+
+  private def open(r: CalendarRow, tokenEnc: Option[String], sourceEnc: Option[String]): CalendarRow =
+    r.copy(publicToken = openToken(r.id, tokenEnc, r.publicToken), sourceUrl = openSource(r.id, sourceEnc, r.sourceUrl))
+
+  private def rows(q: Fragment): Query0[CalendarRow] =
+    q.query[(CalendarRow, Option[String], Option[String])].map((r, t, u) => open(r, t, u))
 
   /** 自分のカレンダー（ログインのたびに確かめ、なければ作る）. */
   def ensurePrimary(u: User): IO[Unit] = tx(
@@ -87,7 +110,7 @@ final class CalendarStore(xa: Transactor[IO], users: UserStore) extends TxStore(
   /** iCalendar の URL を購読するカレンダーを作る. */
   def createSubscribed(owner: UUID, r: CalendarReq, url: String): IO[UUID] =
     tx(createC(owner, r, primary = false).flatTap(id =>
-      sql"update calendar set source_url = $url where id = $id".update.run
+      sql"update calendar set source_url_enc = ${secrets.seal("calendar", "source_url_enc", id)(url)} where id = $id".update.run
     ))
 
   /**
@@ -95,10 +118,14 @@ final class CalendarStore(xa: Transactor[IO], users: UserStore) extends TxStore(
    * 複数のノードで同時に動いても、同じ購読を二重に読まない（skip locked）.
    */
   def claimDue(before: java.time.Instant, limit: Int): IO[List[Subscription]] = tx(
-    sql"""update calendar set source_synced_at = now() where id in (
-            select id from calendar where source_url is not null and (source_synced_at is null or source_synced_at < $before)
+    (fr"""update calendar set source_synced_at = now() where id in (
+            select id from calendar c where""" ++ subscribedSql ++
+      fr"""and (source_synced_at is null or source_synced_at < $before)
             order by source_synced_at nulls first limit $limit for update skip locked)
-          returning id, owner_id, source_url, source_etag""".query[Subscription].to[List]
+          returning id, owner_id, source_url_enc, source_url, source_etag""")
+      .query[(UUID, UUID, Option[String], Option[String], Option[String])]
+      .map((id, owner, enc, plain, etag) => Subscription(id, owner, openSource(id, enc, plain).getOrElse(""), etag))
+      .to[List]
   )
 
   /** 購読を読んだ結果（失敗の理由. 成功なら None）. validator は次に読むときの ETag・Last-Modified（失敗のときは前のまま）. */
@@ -109,14 +136,14 @@ final class CalendarStore(xa: Transactor[IO], users: UserStore) extends TxStore(
     )
 
   def list(uid: UUID): IO[List[CalendarRow]] = tx(
-    (fr"select" ++ cols ++ fr"""from calendar c join calendar_member m on m.calendar_id = c.id and m.user_id = $uid
+    rows(fr"select" ++ cols ++ fr"""from calendar c join calendar_member m on m.calendar_id = c.id and m.user_id = $uid
           where""" ++ Member.active("c", "m") ++
-      fr"""order by (c.owner_id = $uid) desc, c.is_primary desc, c.name""").query[CalendarRow].to[List]
+      fr"""order by (c.owner_id = $uid) desc, c.is_primary desc, c.name""").to[List]
   )
 
-  def get(uid: UUID, id: UUID): IO[Option[CalendarRow]] = tx((fr"select" ++ cols ++
+  def get(uid: UUID, id: UUID): IO[Option[CalendarRow]] = tx(rows(fr"select" ++ cols ++
     fr"from calendar c join calendar_member m on m.calendar_id = c.id and m.user_id = $uid where c.id = $id and" ++
-    Member.active("c", "m")).query[CalendarRow].option)
+    Member.active("c", "m")).option)
 
   /** カレンダーの所有者. */
   def ownerOf(id: UUID): IO[Option[UUID]] = tx(sql"select owner_id from calendar where id = $id".query[UUID].option)
@@ -163,7 +190,9 @@ final class CalendarStore(xa: Transactor[IO], users: UserStore) extends TxStore(
 
   /** 持っているカレンダーの数と、そのうち URL を購読したものの数（作る数の上限を確かめる）. */
   def ownedCounts(uid: UUID): IO[(Int, Int)] = tx(
-    sql"select count(*)::int, count(source_url)::int from calendar where owner_id = $uid".query[(Int, Int)].unique
+    (fr"select count(*)::int, count(*) filter (where" ++ subscribedSql ++
+      fr")::int from calendar c where owner_id = $uid")
+      .query[(Int, Int)].unique
   )
 
   /**
@@ -205,16 +234,23 @@ final class CalendarStore(xa: Transactor[IO], users: UserStore) extends TxStore(
   )
 
   /** 公開リンクの範囲を変える. newToken があれば秘密の値をそれにする（なければ今の値. 公開していなければ公開しない）. */
-  def setPublic(id: UUID, access: String, newToken: Option[String]): IO[Unit] = tx(
-    sql"update calendar set public_access = $access, public_token = coalesce($newToken, public_token) where id = $id".update.run.void
-  )
+  def setPublic(id: UUID, access: String, newToken: Option[String]): IO[Unit] = tx(newToken match {
+    case Some(t) =>
+      sql"""update calendar set public_access = $access, public_token = null, public_token_hash = ${SecretBox.hash(t)},
+            public_token_enc = ${secrets.seal("calendar", "public_token_enc", id)(t)} where id = $id""".update.run.void
+    case None => sql"update calendar set public_access = $access where id = $id".update.run.void
+  })
 
-  def stopPublic(id: UUID): IO[Unit] = tx(sql"update calendar set public_token = null where id = $id".update.run.void)
+  def stopPublic(id: UUID): IO[Unit] = tx(
+    sql"update calendar set public_token = null, public_token_hash = null, public_token_enc = null where id = $id".update.run.void
+  )
 
   /** 公開リンクの秘密の値からカレンダー（持ち主はメールアドレスを除く. 持ち主が無効にされて（IdP で止められて）いれば見せない）. */
   def byPublicToken(token: String): IO[Option[PublicCalendarDto]] = tx(
     sql"""select c.id, c.name, c.description, c.color, u.id, u.name, c.public_access from calendar c join app_user u on u.id = c.owner_id
-          where c.public_token = $token and not u.disabled and u.idp_revoked_at is null"""
+          where (c.public_token_hash = ${SecretBox.hash(
+        token
+      )} or c.public_token = $token) and not u.disabled and u.idp_revoked_at is null"""
       .query[(UUID, String, String, String, UUID, String, String)].map((i, n, d, c, ui, un, a) =>
         PublicCalendarDto(i, n, d, c, UserBrief(ui, un, None, None), a)
       )

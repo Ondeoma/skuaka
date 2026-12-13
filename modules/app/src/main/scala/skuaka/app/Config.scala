@@ -4,7 +4,7 @@ import sbirds.http.Env.*
 import sbirds.db.*
 import cats.effect.*
 import skuaka.api.*
-import sbirds.auth.OidcConfig
+import sbirds.auth.{OidcConfig, SecretBox}
 import sbirds.links.LinkConfig
 import sbirds.net.NetGuard
 
@@ -39,16 +39,18 @@ object Config {
         case (None, None, None) if devLogin => Right(None)
         case _ => Left("OIDC_ISSUER・OIDC_CLIENT_ID・OIDC_CLIENT_SECRET を設定してください（開発中は DEV_LOGIN=true で省略できます）")
       }
-      // 兄弟のサービス（skaka: Web 会議・stui: チャット）: URL・CLIENT_ID・CLIENT_SECRET が3つ揃ったときだけ.
-      // 連携のトークンを暗号化するので APP_SECRET も要る
+      // 兄弟のサービス（skaka: Web 会議・stui: チャット）: URL・CLIENT_ID・CLIENT_SECRET が3つ揃ったときだけ
       skaka <- LinkConfig.fromEnv("SKAKA", "skaka", "read write", opt)
       stui <- LinkConfig.fromEnv("STUI", "stui", "read write", opt)
       rate <- sbirds.http.RateLimitConfig.fromEnv()
+      // 秘密の値（連携のトークン・通知先の URL と署名の鍵・公開リンクの値・購読の URL）を暗号化する鍵（32 文字以上）.
+      // 開発用のログインのときだけ省ける（起動のたびに作る鍵を使う. skaka・stui と連携するときは省けない）
       secret <- opt("APP_SECRET") match {
-        case Some(s) if s.length < 16 => Left("APP_SECRET は16文字以上にしてください")
+        case Some(s) => SecretBox.checkSecret(s).map(Some(_))
+        case None if !devLogin => Left("APP_SECRET（32 文字以上の乱数. 秘密の値を暗号化する鍵）を設定してください")
         case None if skaka.isDefined || stui.isDefined =>
-          Left("skaka・stui と連携するには APP_SECRET（16文字以上の秘密の値）を設定してください")
-        case s => Right(s)
+          Left("skaka・stui と連携するには APP_SECRET（32 文字以上の乱数）を設定してください")
+        case None => Right(None)
       }
       // カレンダーの通知先（Webhook・stui の受信 Webhook）に送ってよい内部のアドレス（CIDR・IP・ホスト名）.
       // stui（STUI_URL・STUI_INTERNAL_URL）のホストは書かなくても許す
@@ -85,6 +87,7 @@ object Config {
       skaka = skaka,
       stui = stui,
       appSecret = secret,
+      appSecretPrevious = SecretBox.previous(opt("APP_SECRET_PREVIOUS")),
       hookPolicy = hookPolicy,
       webhookAllowHttp = enabled("WEBHOOK_ALLOW_HTTP"),
       icsSyncMinutes = int("ICS_SYNC_MINUTES").filter(_ >= 5).getOrElse(60),

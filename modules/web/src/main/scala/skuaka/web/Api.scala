@@ -82,6 +82,7 @@ object Api extends sbirds.web.ApiBase {
   def updateHook(id: UUID, r: HookReq): Future[List[HookDto]] = put[List[HookDto]](s"/api/hooks/$id", r.asJson)
   def deleteHook(id: UUID): Future[Unit] = delete(s"/api/hooks/$id")
   def testHook(id: UUID): Future[Unit] = postUnit(s"/api/hooks/$id/test")
+  def regenerateHookSecret(id: UUID): Future[List[HookDto]] = post[List[HookDto]](s"/api/hooks/$id/secret")
   def hookDeliveries(id: UUID): Future[List[HookDeliveryDto]] = get[List[HookDeliveryDto]](s"/api/hooks/$id/deliveries")
 
   // ---------------------------------------------------------------- 公開リンク（ログインしない人）

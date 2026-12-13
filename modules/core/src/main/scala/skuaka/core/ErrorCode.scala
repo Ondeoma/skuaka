@@ -78,6 +78,7 @@ enum ErrorCode(val code: String, val status: Int, val message: String) extends s
   case HookNotFound extends ErrorCode("SKUAKA-5301", 404, "通知先が見つかりません")
   case HookInvalid extends ErrorCode("SKUAKA-5302", 400, "通知先の設定が正しくありません")
   case HookNotEditable extends ErrorCode("SKUAKA-5303", 403, "通知先を変えられるのは、カレンダーの所有者と変更の権限がある人だけです")
+  case HookHasNoSecret extends ErrorCode("SKUAKA-5304", 400, "署名の秘密の値があるのは Webhook（任意の URL）の通知先だけです")
   case PushServiceNotAllowed extends ErrorCode("SKUAKA-5101", 400, "このプッシュのサービスには送れません")
   case PushSubscriptionInvalid extends ErrorCode("SKUAKA-5102", 400, "購読の内容が正しくありません")
   case ResourceNotFound extends ErrorCode("SKUAKA-6001", 404, "会議室・備品が見つかりません")
