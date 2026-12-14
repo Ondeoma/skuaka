@@ -88,7 +88,7 @@ object Main extends IOApp.Simple {
             sbirds.observe.Log.println(s"[skuaka] WARNING: OIDC の discovery に失敗しました（${e.getMessage}）。ログインのときにもう一度試します")
         }))
         // プッシュ通知（PWA）: 招待と、予定のリマインダー（何分前のお知らせ）
-        pushStore = new PushStore(xa)
+        pushStore = new PushStore(xa, cfg.appSecret.map(_ => box))
         push <- Resource.eval(PushService.create(pushStore, http, cfg.api.publicUrl, "skuaka"))
         // カレンダーの通知先（stui のチャンネル・stui の受信 Webhook・Webhook）. 送り先は確かめた IP にそのままつなぐ
         hookHttp <- NetGuard.client(cfg.hookPolicy, timeout = 20.seconds).map(HttpClientTelemetry(_))

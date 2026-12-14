@@ -25,7 +25,6 @@ final class OAuthRoutes(oauth: OAuthStore, val sessions: SessionAuth, cfg: ApiCo
       "skuaka",
       cfg.cookieSecure,
       extraCss = "code{font-size:.85em}",
-      loginRedirectNoStore = true,
       unreadableForm = "フォームの内容を読めませんでした。連携元の画面からやり直してください"
     )
     val codes = oauth
