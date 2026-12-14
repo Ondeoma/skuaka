@@ -165,8 +165,12 @@ final case class CalendarDto(id: UUID,
 /**
  * iCalendar の URL を購読したカレンダー（予定は読み取りだけ. 定期的に読み直す）.
  * url は所有者だけに、伏せて返す（Google カレンダーの非公開 URL などは秘密の値なので. ホストと末尾の 4 文字だけ）. syncedAt は最後に読んだ時刻（UTC の ISO 8601）、error は失敗の理由.
+ * errorCode は失敗のエラーコード（前の版が残した失敗には無い）. error・errorCode は所有者だけに返す.
  */
-final case class SubscriptionDto(url: Option[String], syncedAt: Option[String], error: Option[String])
+final case class SubscriptionDto(url: Option[String],
+                                 syncedAt: Option[String],
+                                 error: Option[String],
+                                 errorCode: Option[String] = None)
   derives Encoder.AsObject, Decoder
 
 /** iCalendar の URL を購読する. name を省くと、iCalendar に書かれたカレンダーの名前（なければ URL のホスト名）. */

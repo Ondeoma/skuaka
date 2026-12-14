@@ -4,6 +4,7 @@ import cats.effect.*
 import cats.syntax.all.*
 import org.http4s.*
 import org.http4s.circe.CirceEntityCodec.*
+import sbirds.http.Errors
 import sbirds.links.{LinkFailure, StuiClient}
 import skuaka.core.ErrorCode
 import skuaka.db.*
@@ -40,7 +41,7 @@ final class HookRoutes(hooks: HookService,
       editor(p.user, id)(_ =>
         body[HookReq](req)(r =>
           hooks.check(p.user, r, None).flatMap {
-            case Left(m) => err(ErrorCode.HookInvalid, m)
+            case Left(e) => Errors.respond(e)
             case Right((s, secret)) =>
               hooks.store.create(
                 id,
@@ -58,7 +59,7 @@ final class HookRoutes(hooks: HookService,
       withHook(p.user, id)(h =>
         body[HookReq](req)(r =>
           hooks.check(p.user, r, Some(h)).flatMap {
-            case Left(m) => err(ErrorCode.HookInvalid, m)
+            case Left(e) => Errors.respond(e)
             case Right((s, secret)) =>
               // 署名の鍵を作り直したとき（種類を Webhook に変えた）だけ返す
               val fresh = Option.when(secret.nonEmpty && secret != h.secret)(id -> secret)

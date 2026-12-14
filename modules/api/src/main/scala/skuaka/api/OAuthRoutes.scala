@@ -37,6 +37,12 @@ final class OAuthRoutes(oauth: OAuthStore, val sessions: SessionAuth, cfg: ApiCo
 
     def userId(s: Principal): UUID = s.user.id
 
+    // 許可の画面に出す名前と、連携元の login_hint と照らす IdP の sub
+    def account(uid: UUID): IO[Option[OAuthProvider.Account]] = oauth.account(uid)
+
+    def tokenOwner(req: Request[IO], c: OAuthClient, token: String): IO[Option[UUID]] =
+      oauth.issuedOwner(Crypto.sha256(token), c.id, "api_token", List("token_hash", "refresh_hash"))
+
     /** API トークンのスコープ（write があれば write. write は読み取りも含む）. */
     override def codeScope(c: OAuthClient, rs: List[String]): String =
       if rs.contains(TokenScope.Write) then TokenScope.Write else TokenScope.Read

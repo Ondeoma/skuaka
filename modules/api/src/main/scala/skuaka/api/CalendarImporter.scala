@@ -10,6 +10,7 @@ import sbirds.net.NetGuard.Rejected
 import skuaka.core.*
 import skuaka.db.*
 import sbirds.observe.{Log, Metrics}
+import sbirds.shared.AppError
 import skuaka.shared.*
 
 import java.net.URI
@@ -23,6 +24,7 @@ import scala.concurrent.duration.*
  * 購読の URL は利用者が決めるので、読みに行く前に policy で確かめる（SSRF の対策. 既定は外部に公開されたアドレスだけ.
  * 社内のネットワーク・localhost・クラウドのメタデータなどをサーバーから読ませない）.
  * http には NetGuard.client(policy)（確かめた IP にそのままつなぐ. 転送は追わない）を渡す.
+ * 失敗は原因ごとのエラーコード（AppError. 詳しい文は数・状態のコードだけ. 接続先のホスト・IP を含み得る例外の文はログにだけ出す）.
  */
 final class CalendarImporter(http: Client[IO],
                              calendars: CalendarStore,
@@ -57,14 +59,16 @@ final class CalendarImporter(http: Client[IO],
   /**
    * iCalendar の文字列をカレンダーに取り込む（元の UID ごとに、なければ作り、あれば上書き）.
    * zone は浮動の時刻（タイムゾーンのない日時）を読むタイムゾーン. removeMissing なら、ファイルにない取り込み済みの予定を消す（購読）.
-   * 戻り値の名前は iCalendar に書かれたカレンダーの名前.
+   * 戻り値の名前は iCalendar に書かれたカレンダーの名前. invalid は iCalendar として読めないときのコード（ファイルか購読か）.
    */
   def importText(calendarId: UUID,
                  organizer: UUID,
                  text: String,
                  zone: ZoneId,
-                 removeMissing: Boolean): IO[Either[String, (ImportResultDto, Option[String])]] =
-    parse(text, zone).flatMap {
+                 removeMissing: Boolean,
+                 invalid: ErrorCode =
+                   ErrorCode.ImportIcsInvalid): IO[Either[AppError, (ImportResultDto, Option[String])]] =
+    parse(text, zone, invalid).flatMap {
       case Left(e) => IO.pure(Left(e))
       case Right(p) =>
         // 同じ UID が重なっていたら後のものを使う（1つの文で同じ行を2回書けないため）
@@ -72,16 +76,19 @@ final class CalendarImporter(http: Client[IO],
         events.importEvents(calendarId, rows, removeMissing).map {
           case Some((c, u, r)) =>
             Right(ImportResultDto(c, u, r, p.skipped, p.events.count(_.approximated)) -> p.name)
-          case None => Left(s"予定が多すぎます（1つのカレンダーに ${EventStore.MaxEventsPerCalendar} 件まで）")
+          case None => Left(AppError(
+              ErrorCode.EventLimitReached,
+              s"予定が多すぎます（1つのカレンダーに ${EventStore.MaxEventsPerCalendar} 件まで）"
+            ))
         }
     }
 
   /** iCalendar を読む（例外は Left にする）. */
-  private def parse(text: String, zone: ZoneId): IO[Either[String, ParsedCalendar]] =
-    IO(IcsParse.parse(text, zone)).handleError(_ => Left("iCalendar（.ics）を読めませんでした"))
+  private def parse(text: String, zone: ZoneId, invalid: ErrorCode): IO[Either[AppError, ParsedCalendar]] =
+    IO(IcsParse.parse(text, zone)).attempt.map(_.toOption.flatMap(_.toOption).toRight(AppError(invalid)))
 
   /** webcal:// を https:// に直し、http(s) の URL か確かめる. */
-  def normalize(url: String): Either[String, URI] = {
+  def normalize(url: String): Either[AppError, URI] = {
     val s = url.trim.replaceFirst("(?i)^webcals?://", "https://")
     Either.catchNonFatal(URI.create(s)).toOption
       .filter(u =>
@@ -89,20 +96,20 @@ final class CalendarImporter(http: Client[IO],
           Option(u.getHost).exists(_.nonEmpty)
       )
       .filter(_ => s.length <= 2000)
-      .toRight("iCalendar の URL（https://… か webcal://…）を入力してください")
+      .toRight(AppError(ErrorCode.SubscriptionUrlInvalid))
   }
 
-  /** 読みに行ってよい URL か（断る理由の文言は skuaka のもの）. */
-  private def check(u: Uri): IO[Either[String, Unit]] =
+  /** 読みに行ってよい URL か（断る理由は skuaka のコード）. */
+  private def check(u: Uri): IO[Either[AppError, Unit]] =
     NetGuard.check(u, policy).map(_.left.map(CalendarImporter.rejected))
 
   /**
    * URL から iCalendar を読む（転送は MaxRedirects 回まで. 転送先も確かめる）.
    * validator は前に読んだときの ETag・Last-Modified（CalendarImporter.validator の形）. 変わっていなければ（304）本文なしで返す.
    */
-  def fetch(uri: URI, validator: Option[String] = None, redirects: Int = 0): IO[Either[String, Fetched]] =
+  def fetch(uri: URI, validator: Option[String] = None, redirects: Int = 0): IO[Either[AppError, Fetched]] =
     Uri.fromString(uri.toString) match {
-      case Left(_) => IO.pure(Left("URL が正しくありません"))
+      case Left(_) => IO.pure(Left(AppError(ErrorCode.SubscriptionUrlInvalid)))
       case Right(u) =>
         check(u).flatMap {
           case Left(e) => IO.pure(Left(e))
@@ -116,7 +123,11 @@ final class CalendarImporter(http: Client[IO],
                 // http4s の isSuccess は転送（3xx）も含むので、2xx だけにする
                 case s if s.responseClass == Status.Successful =>
                   res.body.take(MaxBytes.toLong + 1).compile.to(Array).map { b =>
-                    if b.length > MaxBytes then Left(s"iCalendar が大きすぎます（${MaxBytes / 1024 / 1024}MB まで）")
+                    if b.length > MaxBytes then
+                      Left(AppError(
+                        ErrorCode.SubscriptionTooLarge,
+                        s"iCalendar が大きすぎます（${MaxBytes / 1024 / 1024}MB まで）"
+                      ))
                     else Right(Fetched(Some(new String(b, StandardCharsets.UTF_8)), CalendarImporter.validator(res)))
                   }
                 // 前に読んだときから変わっていない
@@ -125,20 +136,23 @@ final class CalendarImporter(http: Client[IO],
                   res.headers.get[Location].map(l => uri.resolve(l.uri.renderString)) match {
                     case Some(next) =>
                       normalize(next.toString).fold(e => IO.pure(Left(e)), fetch(_, validator, redirects + 1))
-                    case None => IO.pure(Left(s"転送先がありません（${s.code}）"))
+                    case None => IO.pure(Left(AppError(ErrorCode.SubscriptionRedirectInvalid)))
                   }
-                case s if s.code == 401 || s.code == 403 => IO.pure(Left(s"読む権限がありません（${s.code}）. 非公開の URL か確かめてください"))
-                case s if s.code == 404 => IO.pure(Left("見つかりません（404）. URL を確かめてください"))
-                case s => IO.pure(Left(s"読めませんでした（${s.code}）"))
+                case s if s.code == 401 || s.code == 403 => IO.pure(Left(AppError(ErrorCode.SubscriptionForbidden)))
+                case s if s.code == 404 => IO.pure(Left(AppError(ErrorCode.SubscriptionNotFound)))
+                case s if s.responseClass == Status.Redirection =>
+                  IO.pure(Left(AppError(ErrorCode.SubscriptionRedirectInvalid)))
+                case s =>
+                  IO.pure(Left(AppError(ErrorCode.SubscriptionHttpError, s"読めませんでした（${s.code}）")))
               }
             }.timeout(60.seconds).handleErrorWith {
               // 確かめた後に名前の向き先が変わった（つなぐときにも確かめている）
               case r: Rejected => IO.pure(Left(CalendarImporter.rejected(r)))
               // 例外の文言（接続先のホスト・IP が入る）は画面に出さず、ログにだけ残す
-              case _: java.util.concurrent.TimeoutException => IO.pure(Left("時間内に読めませんでした"))
+              case _: java.util.concurrent.TimeoutException => IO.pure(Left(AppError(ErrorCode.SubscriptionTimeout)))
               case e =>
                 Log.report(ErrorCode.SubscriptionFetchFailed, s"${u.host.fold("")(_.value)}: $e").as(
-                  Left(s"接続できませんでした（${e.getClass.getSimpleName}）")
+                  Left(AppError(ErrorCode.SubscriptionUnreachable))
                 )
             }
         }
@@ -148,7 +162,7 @@ final class CalendarImporter(http: Client[IO],
     users.find(uid).map(_.flatMap(u => Time.zone(u.timezone)).getOrElse(ZoneOffset.UTC))
 
   /** 購読を読み直す（失敗の理由はカレンダーに残す）. */
-  def sync(s: Subscription): IO[Either[String, ImportResultDto]] =
+  def sync(s: Subscription): IO[Either[AppError, ImportResultDto]] =
     (for {
       zone <- zoneOf(s.ownerId)
       r <- normalize(s.url).fold(e => IO.pure(Left(e)), fetch(_, s.validator))
@@ -157,7 +171,8 @@ final class CalendarImporter(http: Client[IO],
         // 変わっていない（304）: 読み直さない
         case Right(Fetched(None, v)) => IO.pure(Right(ImportResultDto(0, 0, 0, 0, 0) -> v))
         case Right(Fetched(Some(text), v)) =>
-          importText(s.calendarId, s.ownerId, text, zone, removeMissing = true).map(_.map(x => x._1 -> v))
+          importText(s.calendarId, s.ownerId, text, zone, removeMissing = true, ErrorCode.SubscriptionIcsInvalid)
+            .map(_.map(x => x._1 -> v))
       }
     } yield res).flatTap(r =>
       calendars.setSynced(s.calendarId, r.left.toOption, r.toOption.flatMap(_._2)) *>
@@ -168,23 +183,23 @@ final class CalendarImporter(http: Client[IO],
    * 購読の URL を確かめて読み、カレンダーを作って取り込む（読めなければ作らない）. 戻り値は作ったカレンダー.
    * 作る数の上限は呼び出し側（CalendarRoutes）で確かめる.
    */
-  def subscribe(u: User, r: SubscribeReq): IO[Either[String, UUID]] =
+  def subscribe(u: User, r: SubscribeReq): IO[Either[AppError, UUID]] =
     normalize(r.url) match {
       case Left(e) => IO.pure(Left(e))
       case Right(uri) =>
         fetch(uri).flatMap {
           case Left(e) => IO.pure(Left(e))
-          case Right(Fetched(None, _)) => IO.pure(Left("iCalendar を読めませんでした"))
+          case Right(Fetched(None, _)) => IO.pure(Left(AppError(ErrorCode.SubscriptionIcsInvalid)))
           case Right(Fetched(Some(text), v)) =>
             val zone = Time.zone(u.timezone).getOrElse(ZoneOffset.UTC)
-            parse(text, zone).flatMap {
+            parse(text, zone, ErrorCode.SubscriptionIcsInvalid).flatMap {
               case Left(e) => IO.pure(Left(e))
               case Right(p) =>
                 val name = r.name.map(_.trim).filter(_.nonEmpty).orElse(p.name).getOrElse(uri.getHost).take(100)
                 val color = r.color.filter(c => Check.color(c).isRight).getOrElse(Palette.Default)
                 for {
                   id <- calendars.createSubscribed(u.id, CalendarReq(name, color, ""), uri.toString)
-                  res <- importText(id, u.id, text, zone, removeMissing = true)
+                  res <- importText(id, u.id, text, zone, removeMissing = true, ErrorCode.SubscriptionIcsInvalid)
                   _ <- calendars.setSynced(id, res.left.toOption, v.filter(_ => res.isRight))
                 } yield Right(id)
             }
@@ -202,7 +217,7 @@ final class CalendarImporter(http: Client[IO],
   def loop: IO[Nothing] = {
     def one(s: Subscription): IO[Unit] = sync(s).void.handleErrorWith(e =>
       Log.report(ErrorCode.SubscriptionSyncFailed, s"${s.calendarId}: $e", e) *>
-        calendars.setSynced(s.calendarId, Some("読み直せませんでした（サーバーのエラー）")).attempt.void
+        calendars.setSynced(s.calendarId, Some(AppError(ErrorCode.SubscriptionSyncFailed))).attempt.void
     )
     val once = IO.realTimeInstant.flatMap(now => calendars.claimDue(now.minusSeconds(syncEvery.toSeconds), 20))
       .flatMap(_.traverse_(one)).handleErrorWith(e => Log.report(ErrorCode.SubscriptionSyncFailed, e.toString, e))
@@ -234,12 +249,21 @@ object CalendarImporter {
   /** 「今すぐ読み直す」の間隔. */
   val ManualSyncGap: FiniteDuration = 2.minutes
 
-  val NotPublic = "社内のネットワークなど、外部に公開されていないアドレスは購読できません"
-
-  /** 宛先を断った理由の文言. */
-  def rejected(r: Rejected): String = r match {
-    case Rejected.Internal(_) => NotPublic
-    case Rejected.Unresolvable(_) => "ホスト名を解決できません"
-    case Rejected.InvalidUrl | Rejected.BadScheme => "URL が正しくありません"
+  /** 宛先を断った理由. */
+  def rejected(r: Rejected): AppError = r match {
+    case Rejected.Internal(_) => AppError(ErrorCode.SubscriptionUrlNotPublic)
+    case Rejected.Unresolvable(_) => AppError(ErrorCode.SubscriptionHostUnresolvable)
+    case Rejected.InvalidUrl | Rejected.BadScheme => AppError(ErrorCode.SubscriptionUrlInvalid)
   }
+
+  /**
+   * 前の版が残した失敗の文（コードが無い行）を出す形にする. もっと前の版は「読めませんでした（例外の文）」の形で、
+   * 接続先のホスト・IP を含み得るので、括弧の中が状態のコード（数字）でなければ落とす.
+   */
+  def legacyError(s: String): String = s match {
+    case LegacyRead(inner) if !inner.forall(_.isDigit) => "読めませんでした"
+    case _ => s
+  }
+
+  private val LegacyRead = "(?s)読めませんでした（(.*)）".r
 }

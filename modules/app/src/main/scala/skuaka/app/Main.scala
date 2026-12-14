@@ -114,6 +114,10 @@ object Main extends IOApp.Simple {
         _ <- purgeLoop(users, events, lock).background
         // 平文の秘密の値を暗号化して移し、前の形式・前の鍵の暗号文を書き直す（起動のときに 1 回. 1 ノードだけ）
         _ <- SecretJobs.run(xa, lock, box).background
+        // 保存した連携のトークンが、連携を始めた利用者のものかを確かめる（別のアカウントで許可されたものを消す）
+        _ <-
+          sbirds.links.LinkAccountCheck.run(skaka.map(_.link).toList ++ stui.map(_.link), tokens.subOf(_), Some(lock))
+            .background
         directory = new IdpDirectory(http, cfg.oidc)
         // IdP（sruru）で使えなくなった人を止める（知らせの受け口と、取りこぼしの保険の 1 日 1 回の照らし合わせ. OIDC のときだけ）
         idpEvents = new IdpUserEvents(users)

@@ -52,7 +52,7 @@ final class CalendarRoutes(calendars: CalendarStore,
               case Right(text) =>
                 val zone = Time.zone(u.timezone).getOrElse(java.time.ZoneOffset.UTC)
                 im.importText(id, u.id, text, zone, removeMissing = false).flatMap {
-                  case Left(e) => err(ErrorCode.ImportIcsInvalid, e)
+                  case Left(e) => Errors.respond(e)
                   case Right((r, _)) => Ok(r)
                 }
             }
@@ -93,7 +93,7 @@ final class CalendarRoutes(calendars: CalendarStore,
     authedBy(req)(p =>
       body[SubscribeReq](req)(r =>
         canOwnMore(p.user, subscribing = true)(
-          withImporter(_.subscribe(p.user, r).flatMap(_.fold(err(ErrorCode.SubscribeFailed, _), one(p, _))))
+          withImporter(_.subscribe(p.user, r).flatMap(_.fold(e => Errors.respond(e), one(p, _))))
         )
       )
     )
@@ -118,7 +118,7 @@ final class CalendarRoutes(calendars: CalendarStore,
               if !im.canSyncNow(c, now) then err(ErrorCode.SubscriptionSyncTooSoon)
               else
                 im.sync(Subscription(id, c.ownerId, url)).flatMap(_.fold(
-                  e => err(ErrorCode.SubscriptionRefreshFailed, s"読み直せませんでした: $e"),
+                  e => Errors.respond(AppError(e.code, s"読み直せませんでした: ${e.message}")),
                   _ => one(p, id)
                 ))
             }
@@ -277,7 +277,10 @@ final class CalendarRoutes(calendars: CalendarStore,
             SubscriptionDto(
               Option.when(secrets && url.nonEmpty)(sbirds.auth.SecretBox.maskUrl(url)),
               r.syncedAt.map(_.toString),
-              r.syncError.filter(_ => owner)
+              // コードの無い行（前の版が残したもの）は、接続先などを含み得る文を落とす
+              (if r.syncErrorCode.isDefined then r.syncError else r.syncError.map(CalendarImporter.legacyError))
+                .filter(_ => owner),
+              r.syncErrorCode.filter(_ => owner)
             )
           )
         )

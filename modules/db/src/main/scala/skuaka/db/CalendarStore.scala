@@ -7,6 +7,7 @@ import doobie.*
 import doobie.implicits.*
 import doobie.postgres.implicits.*
 import sbirds.auth.SecretBox
+import sbirds.shared.AppError
 import skuaka.shared.*
 
 import java.util.UUID
@@ -27,7 +28,8 @@ final case class CalendarRow(id: UUID,
                              visible: Boolean,
                              sourceUrl: Option[String] = None,
                              syncedAt: Option[java.time.Instant] = None,
-                             syncError: Option[String] = None) {
+                             syncError: Option[String] = None,
+                             syncErrorCode: Option[String] = None) {
 
   /** iCalendar の URL を購読したカレンダー（予定は読み取りだけ）. */
   def subscribed: Boolean = sourceUrl.isDefined
@@ -66,7 +68,7 @@ final class CalendarStore(xa: Transactor[IO], users: UserStore, secrets: Secrets
   private val cols =
     fr"c.id, c.owner_id, c.name, c.description, c.color, c.is_primary, c.public_token, c.public_access, c.team_access," ++
       Member.role("c", "m") ++
-      fr", m.role = 'team', m.color, m.visible, c.source_url, c.source_synced_at, c.source_error," ++
+      fr", m.role = 'team', m.color, m.visible, c.source_url, c.source_synced_at, c.source_error, c.source_error_code," ++
       fr"c.public_token_enc, c.source_url_enc"
 
   /** 購読したカレンダーか（別名 c）. */
@@ -128,12 +130,19 @@ final class CalendarStore(xa: Transactor[IO], users: UserStore, secrets: Secrets
       .to[List]
   )
 
-  /** 購読を読んだ結果（失敗の理由. 成功なら None）. validator は次に読むときの ETag・Last-Modified（失敗のときは前のまま）. */
-  def setSynced(id: UUID, error: Option[String], validator: Option[String] = None): IO[Unit] =
+  /**
+   * 購読を読んだ結果（失敗の理由. 成功なら None）. validator は次に読むときの ETag・Last-Modified（失敗のときは前のまま）.
+   * 失敗はコード（source_error_code）と、前の版も読む文言（source_error. 決まった文と数・状態のコードだけ）で持つ.
+   */
+  def setSynced(id: UUID, error: Option[AppError], validator: Option[String] = None): IO[Unit] = {
+    val text = error.map(_.message)
     tx(
-      sql"""update calendar set source_synced_at = now(), source_error = $error,
-             source_etag = case when $error is null then $validator else source_etag end where id = $id""".update.run.void
+      sql"""update calendar set source_synced_at = now(), source_error = $text, source_error_code = ${error.map(
+          _.code.code
+        )},
+             source_etag = case when $text is null then $validator else source_etag end where id = $id""".update.run.void
     )
+  }
 
   def list(uid: UUID): IO[List[CalendarRow]] = tx(
     rows(fr"select" ++ cols ++ fr"""from calendar c join calendar_member m on m.calendar_id = c.id and m.user_id = $uid

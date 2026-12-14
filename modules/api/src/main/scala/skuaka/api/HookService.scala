@@ -10,6 +10,7 @@ import sbirds.db.{OutboxResult, Periodic}
 import sbirds.links.{StuiClient, StuiMessage, Webhook}
 import sbirds.net.NetGuard
 import sbirds.observe.{Log, Metrics}
+import sbirds.shared.AppError
 import skuaka.core.*
 import skuaka.db.*
 import skuaka.shared.*
@@ -125,8 +126,9 @@ final class HookService(val store: HookStore,
    *  - stui_hook: stui の受信 Webhook の URL（/hooks/…）
    *  - url: https の URL（WEBHOOK_ALLOW_HTTP なら http も）. secret は署名の鍵（種類を変えたときに作る）
    * URL は、変えるときに空か伏せた形のままなら今の URL のまま. 内部のアドレスは WEBHOOK_ALLOW_INTERNAL に書いたものだけ.
+   * 正しくなければ、原因ごとのエラーコード.
    */
-  def check(u: User, r: HookReq, old: Option[HookRow]): IO[Either[String, (HookSave, String)]] = {
+  def check(u: User, r: HookReq, old: Option[HookRow]): IO[Either[AppError, (HookSave, String)]] = {
     val events = HookEvent.all.filter(r.events.contains)
     val name = r.name.trim
     val keptUrl = old.filter(_.kind == r.kind).map(_.url).getOrElse("")
@@ -135,17 +137,16 @@ final class HookService(val store: HookStore,
     val secret = old.filter(_.kind == r.kind).map(_.secret).filter(_.nonEmpty).getOrElse(newSecret)
     def save(n: String, url: String = "", owner: Option[UUID] = None, ch: Option[(String, String)] = None) =
       HookSave(r.kind, n.take(100), url, events, r.enabled, owner, ch.map(_._1), ch.map(_._2))
-    if !HookKind.all.contains(r.kind) then IO.pure(Left("通知先の種類が正しくありません"))
-    else if events.isEmpty then IO.pure(Left("送るできごとを1つ以上選んでください"))
-    else if name.length > 100 then IO.pure(Left("名前は100文字以内にしてください"))
+    if !HookKind.all.contains(r.kind) then HookService.reject(ErrorCode.HookKindInvalid)
+    else if events.isEmpty then HookService.reject(ErrorCode.HookEventsRequired)
+    else if name.length > 100 then HookService.reject(ErrorCode.HookNameTooLong)
     else
       r.kind match {
         case HookKind.Stui => checkStui(u, r, old).map(_.map((owner, ch) =>
             (save(Option(name).filter(_.nonEmpty).getOrElse(s"stui #${ch._2}"), owner = Some(owner), ch = Some(ch)), "")
           ))
         case HookKind.StuiHook =>
-          if !StuiClient.isHookUrl(url) then
-            IO.pure(Left("stui の受信 Webhook の URL（…/hooks/…）を入れてください（stui のチャンネルの設定 →「受信 Webhook」で作れます）"))
+          if !StuiClient.isHookUrl(url) then HookService.reject(ErrorCode.HookStuiUrlInvalid)
           else checkUrl(url).map(_.as((save(Option(name).filter(_.nonEmpty).getOrElse("stui の受信 Webhook"), url), "")))
         case _ =>
           checkUrl(url).map(_.map(_ =>
@@ -160,35 +161,51 @@ final class HookService(val store: HookStore,
   /** 署名の秘密の値を作る. */
   def newSecret: String = Crypto.randomToken(24)
 
-  private def checkStui(u: User, r: HookReq, old: Option[HookRow]): IO[Either[String, (UUID, (String, String))]] = {
+  private def checkStui(u: User, r: HookReq, old: Option[HookRow]): IO[Either[AppError, (UUID, (String, String))]] = {
     val ch = r.channelId.map(_.trim).filter(_.nonEmpty)
     val kept = old.filter(o => o.kind == HookKind.Stui && o.channelId == ch && o.ownerId.isDefined)
     (stui, ch, kept) match {
-      case (None, _, _) => IO.pure(Left("stui との連携が設定されていません"))
-      case (_, None, _) => IO.pure(Left("チャンネルを選んでください"))
+      case (None, _, _) => HookService.reject(ErrorCode.StuiNotConfigured)
+      case (_, None, _) => HookService.reject(ErrorCode.HookChannelRequired)
       case (_, _, Some(o)) => IO.pure(Right((o.ownerId.get, (ch.get, o.channelName.getOrElse("")))))
       case (Some(s), Some(id), None) =>
         s.channels(u.id).map {
-          case Left(sbirds.links.LinkFailure.NotConnected) => Left("stui と連携してから選んでください（設定の画面で連携できます）")
-          case Left(sbirds.links.LinkFailure.Expired) => Left("stui との連携が切れました。設定の画面で連携し直してください")
-          case Left(_) => Left("stui のチャンネルを読めませんでした")
-          case Right(cs) => cs.find(_.id == id).toRight("そのチャンネルに参加していません").map(c => (u.id, (c.id, c.name)))
+          case Left(sbirds.links.LinkFailure.NotConnected) => Left(AppError(ErrorCode.StuiNotConnected))
+          case Left(sbirds.links.LinkFailure.Expired) => Left(AppError(ErrorCode.StuiConnectionExpired))
+          case Left(_) => Left(AppError(ErrorCode.StuiChannelsUnreadable))
+          case Right(cs) =>
+            cs.find(_.id == id).toRight(AppError(ErrorCode.HookChannelNotJoined)).map(c => (u.id, (c.id, c.name)))
         }
     }
   }
 
-  private def checkUrl(url: String): IO[Either[String, Unit]] = {
+  private def checkUrl(url: String): IO[Either[AppError, Unit]] = {
     val lower = url.toLowerCase
     // STUI_URL で始まる URL（stui の受信 Webhook）は、STUI_URL が http でも許す
     val ownStui = stui.exists(s => url.startsWith(s.link.cfg.url + "/"))
-    if url.isEmpty then IO.pure(Left("URL を入れてください"))
-    else if url.length > 2000 then IO.pure(Left("URL が長すぎます"))
+    if url.isEmpty then HookService.reject(ErrorCode.HookUrlRequired)
+    else if url.length > 2000 then HookService.reject(ErrorCode.HookUrlTooLong)
     else if !(lower.startsWith("https://") || ((allowHttp || ownStui) && lower.startsWith("http://"))) then
-      IO.pure(Left(if allowHttp then "URL は http(s):// で始めてください" else "URL は https:// で始めてください"))
+      IO.pure(Left(
+        if allowHttp then AppError(ErrorCode.HookUrlSchemeInvalid, "URL は http(s):// で始めてください")
+        else AppError(ErrorCode.HookUrlSchemeInvalid)
+      ))
     else
       Uri.fromString(url).toOption.filter(_.host.isDefined) match {
-        case None => IO.pure(Left("URL が正しくありません"))
-        case Some(_) => NetGuard.check(url, policy).map(_.left.map(_.message))
+        case None => HookService.reject(ErrorCode.HookUrlInvalid)
+        case Some(_) => NetGuard.check(url, policy).map(_.left.map(HookService.rejected))
       }
+  }
+}
+
+object HookService {
+
+  private def reject[A](code: ErrorCode): IO[Either[AppError, A]] = IO.pure(Left(AppError(code)))
+
+  /** 送り先を断った理由. */
+  def rejected(r: NetGuard.Rejected): AppError = r match {
+    case NetGuard.Rejected.Internal(_) => AppError(ErrorCode.HookUrlNotPublic)
+    case NetGuard.Rejected.Unresolvable(_) => AppError(ErrorCode.HookHostUnresolvable)
+    case NetGuard.Rejected.InvalidUrl | NetGuard.Rejected.BadScheme => AppError(ErrorCode.HookUrlInvalid)
   }
 }

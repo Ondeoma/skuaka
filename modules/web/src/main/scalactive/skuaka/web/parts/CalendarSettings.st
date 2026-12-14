@@ -46,7 +46,8 @@ def subscription(props: Props) = current(props).mapC(_.flatMap(_.subscription))
 def isSub(props: Props) = subscription(props).mapC(_.isDefined)
 def subUrl(props: Props) = subscription(props).mapC(_.flatMap(_.url).getOrElse(""))
 def syncedText(props: Props) = subscription(props).mapC(_.flatMap(_.syncedAt).fold("まだ読んでいません")(t => s"${Cal.longLabel(Cal.dateOf(t))} ${Cal.time(t)}"))
-def syncError(props: Props) = subscription(props).mapC(_.flatMap(_.error).getOrElse(""))
+// 失敗の文言とエラーコード（前の版が残した失敗にはコードが無い）
+def syncError(props: Props) = subscription(props).mapC(_.flatMap(x => x.error.map(_ + x.errorCode.fold("")(c => s"（$c）"))).getOrElse(""))
 def hasSyncError(props: Props) = syncError(props).mapC(_.nonEmpty)
 def syncNow(s: State, props: Props): Unit = if (!s.syncing.v) {
   s.syncing := true

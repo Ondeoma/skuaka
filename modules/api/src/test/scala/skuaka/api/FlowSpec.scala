@@ -16,6 +16,7 @@ import org.http4s.headers.{Cookie, Location}
 import org.http4s.implicits.*
 import org.typelevel.ci.CIString
 import sbirds.auth.{OidcClient, OidcConfig, SecretBox}
+import skuaka.core.ErrorCode
 import skuaka.db.*
 import doobie.implicits.*
 import doobie.postgres.implicits.*
@@ -286,6 +287,9 @@ class FlowSpec extends munit.CatsEffectSuite {
 
   private def json[A: io.circe.Decoder](r: Response[IO]): IO[A] =
     if r.status.isSuccess then r.as[A] else r.bodyText.compile.string.flatMap(t => IO(fail(s"${r.status}: $t")))
+
+  /** エラーの応答のコード（{"error": …, "code": …}）. */
+  private def errorCode(r: Response[IO]): IO[Option[String]] = r.as[Json].map(_.hcursor.get[String]("code").toOption)
 
   test("OIDC でログインし、自分のカレンダーができる. 同じ state は2回使えない") {
     for {
@@ -1275,7 +1279,8 @@ class FlowSpec extends munit.CatsEffectSuite {
       hooksPath = s"/api/calendars/${cal.id}/hooks"
       // 連携していなければ、チャンネルを選べない
       r0 <- call(a, Method.POST, hooksPath, hookReq(HookKind.Stui, ch = Some("c1")))
-      _ = assertEquals(r0.status, Status.BadRequest)
+      r0Code <- errorCode(r0)
+      _ = assertEquals((r0.status, r0Code), (Status.Conflict, Some(ErrorCode.StuiNotConnected.code)))
       r0c <- call(a, Method.GET, "/api/integrations/stui/channels")
       _ = assertEquals(r0c.status, Status.Conflict)
       _ <- connect(a, "stui", stuiUrl)
@@ -1283,7 +1288,8 @@ class FlowSpec extends munit.CatsEffectSuite {
       _ = assertEquals(chs, List(StuiChannelDto("c1", "general", "public")))
       // 参加していない（一覧にない）チャンネルは選べない
       r1 <- call(a, Method.POST, hooksPath, hookReq(HookKind.Stui, ch = Some("c2")))
-      _ = assertEquals(r1.status, Status.BadRequest)
+      r1Code <- errorCode(r1)
+      _ = assertEquals((r1.status, r1Code), (Status.BadRequest, Some(ErrorCode.HookChannelNotJoined.code)))
       h1 <- call(a, Method.POST, hooksPath, hookReq(HookKind.Stui, ch = Some("c1"))).flatMap(json[List[HookDto]])
       _ = assertEquals(
         h1.map(h => (h.name, h.channelName, h.owner.map(_.name))),
@@ -1299,8 +1305,19 @@ class FlowSpec extends munit.CatsEffectSuite {
         hookReq(HookKind.Url, "ftp://hooks.test/recv"),
         hookReq(HookKind.Url, "http://hooks.test/recv", Nil),
         hookReq("other", "http://hooks.test/recv")
-      ).traverse(b => call(a, Method.POST, hooksPath, b).map(_.status))
-      _ = assertEquals(bad, List.fill(4)(Status.BadRequest))
+      ).traverse(b =>
+        call(a, Method.POST, hooksPath, b).flatMap(r => errorCode(r).map(r.status -> _))
+      )
+      // 原因ごとのコード
+      _ = assertEquals(
+        bad,
+        List(
+          ErrorCode.HookStuiUrlInvalid,
+          ErrorCode.HookUrlSchemeInvalid,
+          ErrorCode.HookEventsRequired,
+          ErrorCode.HookKindInvalid
+        ).map(c => Status.BadRequest -> Some(c.code))
+      )
       h3 <- call(
         a,
         Method.POST,
@@ -1608,11 +1625,14 @@ class FlowSpec extends munit.CatsEffectSuite {
   }
 
   test("購読: iCalendar の URL を購読すると、読み取りだけのカレンダーができる. 読み直すと元から消えた予定は消える") {
+    val (_, _, xa) = fixture()
     icsBody.set(ics(("s1", "全社会議", "20261207"), ("s2", "研修", "20261214")))
     for {
       t <- login("購読 二郎", "koudoku@example.com")
       bad <- call(t, Method.POST, "/api/calendars/subscribe", Some(SubscribeReq("ftp://ics.test/cal.ics").asJson))
       _ = assertEquals(bad.status, Status.BadRequest)
+      badCode <- errorCode(bad)
+      _ = assertEquals(badCode, Some(ErrorCode.SubscriptionUrlInvalid.code))
       cal <- call(
         t,
         Method.POST,
@@ -1658,8 +1678,24 @@ class FlowSpec extends munit.CatsEffectSuite {
       _ = icsBody.set("not ics")
       ng <- call(t, Method.POST, s"/api/calendars/${cal.id}/sync")
       _ = assertEquals(ng.status, Status.BadGateway)
+      ngCode <- errorCode(ng)
+      _ = assertEquals(ngCode, Some(ErrorCode.SubscriptionIcsInvalid.code))
       cals <- call(t, Method.GET, "/api/calendars").flatMap(json[List[CalendarDto]])
-      _ = assert(cals.find(_.id == cal.id).flatMap(_.subscription).flatMap(_.error).nonEmpty)
+      _ = assertEquals(
+        cals.find(_.id == cal.id).flatMap(_.subscription).map(x => (x.error, x.errorCode)),
+        Some((Some(ErrorCode.SubscriptionIcsInvalid.message), Some(ErrorCode.SubscriptionIcsInvalid.code)))
+      )
+      // 前の版が残した失敗（コードが無い）: 例外の文（接続先のホスト・IP を含み得る）は落とし、状態のコードは残す
+      legacy = (e: String) =>
+        sql"update calendar set source_error = $e, source_error_code = null where id = ${cal.id}".update.run.transact(
+          xa
+        ) *>
+          call(t, Method.GET, "/api/calendars").flatMap(json[List[CalendarDto]])
+            .map(_.find(_.id == cal.id).flatMap(_.subscription).map(x => (x.error, x.errorCode)))
+      l1 <- legacy("読めませんでした（Connection refused: internal-host.example/10.0.0.5:443）")
+      _ = assertEquals(l1, Some((Some("読めませんでした"), None)))
+      l2 <- legacy("読めませんでした（500）")
+      _ = assertEquals(l2, Some((Some("読めませんでした（500）"), None)))
       occ3 <- december(t)
       _ = assertEquals(occ3.count(_.calendarId == cal.id), 2)
     } yield ()
@@ -1691,8 +1727,27 @@ class FlowSpec extends munit.CatsEffectSuite {
       assert(!blocked(ip), ip)
     )
     NetGuard.check("http://localhost:8095/x.ics", NetGuard.Policy.publicOnly).map(r =>
-      assertEquals(r.left.map(CalendarImporter.rejected), Left(CalendarImporter.NotPublic))
+      assertEquals(r.left.map(CalendarImporter.rejected(_).code), Left(skuaka.core.ErrorCode.SubscriptionUrlNotPublic))
     )
+  }
+
+  test("購読・通知先の宛先を断った理由は原因ごとのコード. 前の版の購読の失敗の文は、例外の文を落として出す") {
+    import NetGuard.Rejected
+    assertEquals(
+      List(Rejected.Internal("10.0.0.5"), Rejected.Unresolvable("x.invalid"), Rejected.BadScheme).map(r =>
+        (CalendarImporter.rejected(r).code, HookService.rejected(r).code)
+      ),
+      List(
+        ErrorCode.SubscriptionUrlNotPublic -> ErrorCode.HookUrlNotPublic,
+        ErrorCode.SubscriptionHostUnresolvable -> ErrorCode.HookHostUnresolvable,
+        ErrorCode.SubscriptionUrlInvalid -> ErrorCode.HookUrlInvalid
+      )
+    )
+    // 断った理由の文言に、宛先のホスト・IP を入れない
+    assert(!CalendarImporter.rejected(Rejected.Internal("10.0.0.5")).message.contains("10.0.0.5"))
+    assertEquals(CalendarImporter.legacyError("読めませんでした（java.net.ConnectException: 10.0.0.5:443）"), "読めませんでした")
+    assertEquals(CalendarImporter.legacyError("読めませんでした（404）"), "読めませんでした（404）")
+    assertEquals(CalendarImporter.legacyError("時間内に読めませんでした"), "時間内に読めませんでした")
   }
 
   test("会議室・備品: 管理者だけが登録できる. 重なる予約は 409 で予定も保存しない. 空き・予約の一覧. 繰り返しの回. 受付の停止と削除") {

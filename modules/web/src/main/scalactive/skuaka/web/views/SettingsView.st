@@ -57,6 +57,8 @@ def linkResult(): Unit =
     Router.queryParam("result").v.getOrElse("") match {
       case "connected" => Toasts.show(s"${AppNames.nameOf(p)}（${linkLabels(p)}）と連携しました")
       case "denied"    => Toasts.show(s"${AppNames.nameOf(p)} で許可されませんでした", error = true)
+      case sbirds.shared.LinkResult.AccountMismatch =>
+        Toasts.show(sbirds.shared.LinkResult.accountMismatchMessage(AppNames.nameOf(p)), error = true)
       case _           => Toasts.show(s"${AppNames.nameOf(p)} と連携できませんでした。もう一度試してください", error = true)
     }
     Router.setQuery("integration" -> None, "result" -> None)
