@@ -177,7 +177,7 @@ object Main extends IOApp.Simple {
 
   /** 今日の予定の数（繰り返しを展開して数える）. */
   private def todayEvents(events: EventStore): IO[Long] = {
-    val zone = java.time.ZoneId.of("Asia/Tokyo")
+    val zone = sbirds.http.TimeZones.DefaultZone
     IO(java.time.LocalDate.now(zone)).flatMap { d =>
       val (from, to) = (d.atStartOfDay(zone).toInstant, d.plusDays(1).atStartOfDay(zone).toInstant)
       events.overlapping(from, to).map(_.map(r =>
@@ -192,29 +192,15 @@ object Main extends IOApp.Simple {
       (IO.realTimeInstant.flatMap(users.purgeExpired) *> events.purgeReminders).void
     )).void
 
-  // IdP が http（開発環境など）のときは、そのアイコンの画像も許す（https の画像はもとから許している）
-  private val idpImg: String = sys.env.get("OIDC_ISSUER").flatMap(u => scala.util.Try(java.net.URI.create(u)).toOption)
-    .filter(u => u.getScheme == "http" && u.getAuthority != null).fold("")(u => s" http://${u.getAuthority}")
-
   /**
    * 画面の CSP. スクリプトは自分のサイトのものと、index.html に直接書いたもの（テーマの読み込み. ハッシュで許す）だけ.
    * skorimako のブラウザの観測（RUM）が設定されていれば、その rum.js の読み込みと送信も許す（rum はそのオリジン）.
    * 画像はアイコン（IdP の画像は外部の https）のため広めにする. Service Worker・manifest は自分のサイトなので default-src で足りる.
    */
-  def spaCsp(indexHtml: String, rum: Option[String] = RumRoutes.origin): String = {
-    val inline = Spa.inlineScriptHashes(indexHtml)
-    (List(
-      "default-src 'self'",
-      ("script-src 'self'" :: inline ++ rum.toList).mkString(" "),
-      "style-src 'self' 'unsafe-inline'",
-      s"img-src 'self' data: blob: https:$idpImg",
-      ("connect-src 'self'" :: rum.toList ++ sbirds.http.SecurityHeaders.ssoOrigin.toList).mkString(" "),
-      "object-src 'none'",
-      "base-uri 'self'",
-      "frame-ancestors 'none'",
-      "form-action 'self'"
-    )).mkString("; ")
-  }
+  def spaCsp(indexHtml: String,
+             rum: Option[String] = RumRoutes.origin,
+             issuer: Option[String] = sys.env.get("OIDC_ISSUER")): String =
+    Spa.pageCsp(indexHtml, rum, Spa.httpOrigin(issuer))
 
   /** ビルド済みの画面の配信（画面の CSP を付ける）. 存在しないパスは index.html（SPA）. */
   private def spa(dir: String, names: Request[IO] => IO[Map[String, String]]): IO[HttpRoutes[IO]] =

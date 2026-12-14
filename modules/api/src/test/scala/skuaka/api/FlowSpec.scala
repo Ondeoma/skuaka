@@ -165,7 +165,7 @@ class FlowSpec extends munit.CatsEffectSuite {
     import org.http4s.dsl.io.*
     HttpRoutes.of[IO] {
       case GET -> Root / "cal.ics" =>
-        IO.pure(TextResponse(Status.Ok, icsBody.get, MediaType.unsafeParse("text/calendar")))
+        IO.pure(sbirds.http.HttpParts.text(Status.Ok, icsBody.get, MediaType.unsafeParse("text/calendar")))
       case GET -> Root / "moved.ics" =>
         IO.pure(Response[IO](Status.Found).putHeaders(Location(uri"http://ics.test/cal.ics")))
     }

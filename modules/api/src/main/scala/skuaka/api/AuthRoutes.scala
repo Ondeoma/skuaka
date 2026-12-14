@@ -153,13 +153,9 @@ final class AuthRoutes(oidc: Option[OidcClient],
   // アイコン: 画像そのもの（PNG・JPEG・GIF・WebP、1MB まで）を本文にして送る. 消すと IdP の画像に戻る
   private def putMeAvatar(req: Request[IO]): IO[Response[IO]] =
     authed(req) { u =>
-      req.body.take(AvatarImage.MaxBytes + 1L).compile.to(Array).flatMap { data =>
-        if data.length > AvatarImage.MaxBytes then err(ErrorCode.AvatarTooLarge)
-        else
-          AvatarImage.detect(data).fold(err(ErrorCode.AvatarTypeUnsupported)) { ct =>
-            users.saveAvatar(u.id, ct, data) *> me(u)
-          }
-      }
+      withImage(req, AvatarImage.MaxBytes, ErrorCode.AvatarTooLarge, ErrorCode.AvatarTypeUnsupported)((ct, data) =>
+        users.saveAvatar(u.id, ct, data) *> me(u)
+      )
     }
 
   private def deleteMeAvatar(req: Request[IO]): IO[Response[IO]] =
@@ -168,17 +164,7 @@ final class AuthRoutes(oidc: Option[OidcClient],
   // URL の v（版）が変われば別の画像なので、長くキャッシュしてよい
   private def getUserAvatar(req: Request[IO], id: UUID): IO[Response[IO]] =
     authed(req) { _ =>
-      users.avatar(id).flatMap {
-        case None => err(ErrorCode.AvatarNotFound)
-        case Some((ct, data)) =>
-          // JSON の変換が優先されないよう、バイト列のまま返す
-          IO.pure(Response[IO](Status.Ok).withBodyStream(fs2.Stream.emits(data)).putHeaders(
-            headers.`Content-Type`(MediaType.unsafeParse(ct)),
-            "Cache-Control" -> "private, max-age=31536000, immutable",
-            "X-Content-Type-Options" -> "nosniff",
-            "Content-Security-Policy" -> "default-src 'none'"
-          ))
-      }
+      users.avatar(id).flatMap(imageOr(_, ErrorCode.AvatarNotFound))
     }
 
   private def getUsers(req: Request[IO]): IO[Response[IO]] =
@@ -227,7 +213,7 @@ final class AuthRoutes(oidc: Option[OidcClient],
 
   private def page(title: String, msg: String, status: Status): IO[Response[IO]] = {
     val esc = Html.escape
-    IO.pure(TextResponse(
+    IO.pure(sbirds.http.HttpParts.text(
       status,
       s"""<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${esc(
           title

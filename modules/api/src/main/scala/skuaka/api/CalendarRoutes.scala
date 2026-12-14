@@ -240,7 +240,7 @@ final class CalendarRoutes(calendars: CalendarStore,
           )
         )
       sbirds.observe.Metrics.count("skuaka.ics.requests", "result" -> "ok") *>
-        IO.pure(TextResponse(
+        IO.pure(sbirds.http.HttpParts.text(
           Status.Ok,
           Ics.calendar(c.name, evs, Instant.now()),
           MediaType.unsafeParse("text/calendar")

@@ -49,7 +49,7 @@ final class McpRoutes(api: HttpRoutes[IO], sessions: SessionAuth, publicUrl: Str
 
   /** トークンの持ち主と、そのタイムゾーン. */
   private final case class Ctx(call: Caller, me: MeDto) {
-    val zone: ZoneId = Time.zone(me.timezone).getOrElse(ZoneId.of("Asia/Tokyo"))
+    val zone: ZoneId = Time.zone(me.timezone).getOrElse(sbirds.http.TimeZones.DefaultZone)
     def today: LocalDate = LocalDate.now(zone)
   }
 

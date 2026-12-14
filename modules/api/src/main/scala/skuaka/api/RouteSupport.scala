@@ -3,8 +3,7 @@ package skuaka.api
 import cats.effect.*
 import org.http4s.*
 import org.http4s.headers.`WWW-Authenticate`
-import sbirds.http.{Csrf, Errors, HttpParts, RouteHelpers}
-import sbirds.shared.AppError
+import sbirds.http.{Csrf, HttpParts, RouteHelpers}
 import skuaka.core.ErrorCode
 import skuaka.db.*
 
@@ -15,10 +14,6 @@ trait RouteSupport extends RouteHelpers {
   protected def sessions: SessionAuth
 
   protected def bodyInvalid: sbirds.shared.ErrorCode = ErrorCode.RequestBodyInvalid
-
-  /** エラーの応答（コード付きでログに出る）. detail を省くとコードの既定の文言. */
-  protected def err(code: ErrorCode, detail: String | Null = null): IO[Response[IO]] =
-    Errors.respond(AppError(code, Option(detail)))
 
   /** 画面からの更新の要求に付けるヘッダー. 他のサイトのフォームからは付けられない（CORS の事前確認が要る）ので CSRF を防げる. */
   private val csrf = Csrf.Policy.headerOnly("X-Skuaka")
@@ -72,7 +67,7 @@ trait RouteSupport extends RouteHelpers {
     ownSite(req)(
       sessions.fromRequest(req).flatMap {
         // 操作したユーザーを、トレース（スパンの属性）とこの中のログに載せる
-        case Some(p) => sbirds.observe.Telemetry.withUser(p.user.id.toString, p.user.name)(f(p))
+        case Some(p) => withUser(p.user.id, p.user.name)(f(p))
         case None if bearer =>
           err(ErrorCode.ApiTokenInvalid).map(_.putHeaders(`WWW-Authenticate`(Challenge("Bearer", "skuaka"))))
         case None => err(ErrorCode.NotLoggedIn)
@@ -102,5 +97,5 @@ trait RouteSupport extends RouteHelpers {
 object RouteSupport {
 
   /** 利用者の設定がないときの表示のタイムゾーン. */
-  val DefaultZone: java.time.ZoneId = java.time.ZoneId.of("Asia/Tokyo")
+  val DefaultZone: java.time.ZoneId = sbirds.http.TimeZones.DefaultZone
 }
