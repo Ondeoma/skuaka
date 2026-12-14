@@ -6,8 +6,8 @@
   15分・1回だけ使える（複数ノードのどこに戻ってきてもよい）。
 - ID トークンは、トークンエンドポイントから受け取ったうえで **署名も検証する**（JWKS の RS256/384/512・ES256/384/512、HS256/384/512 はクライアントシークレット）。
   `alg=none` は拒否。鍵が見つからなければ JWKS を取り直す（IdP の鍵の入れ替え）。そのうえで `iss`・`aud`（複数なら `azp`）・`exp`・`nonce` を確かめる。
-- セッションはランダムな値の Cookie（HttpOnly・SameSite=Lax・https なら Secure）。DB にはその SHA-256 だけを保存する。ID トークンは
-  ログアウトのときの `id_token_hint` のために保存する。
+- セッションはランダムな値の Cookie（HttpOnly・SameSite=Lax・https なら Secure）。DB にはその SHA-256 だけを保存する。ID トークンそのものは
+  保存せず、アプリの一覧（ランチャーの表示名・ロゴ）とアカウントの確かめに要る項目（`iss`・`aud`・`sub`・`sbirds_*`）だけを `session.sso_claims` に持つ。
 - CSRF: GET 以外の API は `X-Skuaka` ヘッダーが必要（ほかのサイトのフォームからは付けられない）。
 - ログインや連携の後の戻り先は `SafePath`（サーバーと画面で共通）で同じサイトのパスだけに絞る。`//`・`\`・タブや改行を含むものは `/` にする。
 - 応答には `X-Content-Type-Options`・`X-Frame-Options: DENY`・`Referrer-Policy` と CSP を付ける（`SecurityHeaders`）。API とエラーの画面は
@@ -25,7 +25,7 @@
 - 開発用のログイン（`DEV_LOGIN`）は名前だけでだれにでもなれるので、`PUBLIC_URL` が localhost か、sweka のプレビュー（`DEPLOY_ENV=preview`）のときしか起動しない。
 - ログインの失敗や外部サービスのエラーの詳細（検証に失敗した項目・中継先の URL など）はログにだけ出し、画面には出さない。
 - ログアウトも、Cookie で送られたときは `X-Skuaka` ヘッダーが要る（ほかのサイトからログアウトさせない）。
-- ログアウトは、IdP の `end_session_endpoint` があればそこへ（`id_token_hint`・`post_logout_redirect_uri` 付き）。なければ skuaka のログイン画面へ。
+- ログアウトは、IdP の `end_session_endpoint` があればそこへ（`client_id`・`post_logout_redirect_uri` 付き。`id_token_hint` は渡さない）。なければ skuaka のログイン画面へ。
 - ユーザーは `sub` で識別し、ログインのたびに名前・メール・アイコンを IdP の値に合わせる。初めてのログインで自分のカレンダーを作る。
 - 自分で保存したアイコンは `user_avatar` に画像のまま置き、IdP のアイコン（`avatar_url`）より優先する。画面で 256×256 にしてから送り、
   サーバーは先頭のバイトで PNG・JPEG・GIF・WebP だけを受け付ける（SVG はスクリプトを含められるので断る. 1MB まで）。

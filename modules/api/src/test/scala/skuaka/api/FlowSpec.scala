@@ -294,12 +294,41 @@ class FlowSpec extends munit.CatsEffectSuite {
       _ = assertEquals(me.name, "山田 太郎")
       cs <- call(t, Method.GET, "/api/calendars").flatMap(json[List[CalendarDto]])
       _ = assertEquals(cs.map(c => (c.name, c.role, c.primary)), List(("山田 太郎", CalRole.Owner, true)))
-      // ログアウトすると、IdP の end_session_endpoint へ（id_token_hint 付き）
+      // ログアウトすると、IdP の end_session_endpoint へ（client_id で知らせ、id_token_hint は渡さない）
       out <- call(t, Method.POST, "/auth/logout").flatMap(json[Json])
       url = out.hcursor.get[String]("redirect").getOrElse("")
-      _ = assert(url.startsWith(s"$issuer/logout?") && url.contains("id_token_hint="), url)
+      _ = assert(url.startsWith(s"$issuer/logout?") && url.contains("client_id=skuaka"), url)
+      _ = assert(!url.contains("id_token_hint"), url)
       gone <- call(t, Method.GET, "/api/me")
       _ = assertEquals(gone.status, Status.Unauthorized)
+    } yield ()
+  }
+
+  test("セッションには ID トークンではなく要る項目だけを持つ. 前の版が持った ID トークンでもアプリの一覧が読める") {
+    val (_, _, xa) = fixture()
+    val b64 = (s: String) => java.util.Base64.getUrlEncoder.withoutPadding.encodeToString(s.getBytes("UTF-8"))
+    for {
+      t <- login("項目 確認", "claims@example.com")
+      stored <- sql"select sso_claims from session where token_hash = ${sbirds.auth.Crypto.sha256(t)}"
+        .query[Option[String]].unique.transact(xa)
+      keys = stored.flatMap(io.circe.parser.parse(_).toOption).flatMap(_.asObject).map(_.keys.toSet)
+      _ = assertEquals(keys, Some(Set("iss", "aud", "sub")))
+      _ = assert(!stored.exists(s => s.contains("email") || s.contains("eyJ")), stored) // メールアドレス・JWT は持たない
+      me <- call(t, Method.GET, "/api/me").flatMap(json[MeDto])
+      _ = assertEquals(me.appNames.get("_sso:aud"), Some("skuaka"))
+      // 前の版のセッション（ID トークンそのもの）に置き換えても読める
+      payload = Json.obj(
+        "iss" -> issuer.asJson,
+        "aud" -> "skuaka".asJson,
+        "sub" -> "old".asJson,
+        "sbirds_apps" -> Json.obj("stui" -> "チャット".asJson)
+      )
+      jwt = s"${b64("""{"alg":"RS256"}""")}.${b64(payload.noSpaces)}.sig"
+      _ <- sql"update session set sso_claims = $jwt where token_hash = ${sbirds.auth.Crypto.sha256(t)}".update.run
+        .transact(xa)
+      old <- call(t, Method.GET, "/api/me").flatMap(json[MeDto])
+      _ = assertEquals(old.appNames.get("stui"), Some("チャット"))
+      _ = assertEquals(old.appNames.get("_sso:sub"), Some("old"))
     } yield ()
   }
 

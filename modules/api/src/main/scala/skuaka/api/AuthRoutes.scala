@@ -98,18 +98,17 @@ final class AuthRoutes(oidc: Option[OidcClient],
         id.groups.exists(cfg.adminGroups.contains)
       ).flatMap { u =>
         if u.disabled then page("ログインできませんでした", "このユーザーは無効にされています。", Status.Forbidden)
-        else AuthRoutes.this.loggedIn(u, Some(res.idToken)).flatMap(c => AuthRoutes.this.redirect(back, Some(c)))
+        else AuthRoutes.this.loggedIn(u, Some(res.sessionClaims)).flatMap(c => AuthRoutes.this.redirect(back, Some(c)))
       }
     }
   }
 
   // ログアウト: セッションを消し、IdP にもログアウトを頼む（end_session_endpoint があれば）. ほかのサイトからは受け付けない
   private def postAuthLogout(req: Request[IO]): IO[Response[IO]] =
-    ownSite(req)(sessions.revoke(req).flatMap {
-      (idToken, c) =>
-        OidcLoginFlow.logoutRedirect(oidc, idToken, cfg.publicUrl + "/", "/login?loggedOut=1").flatMap { to =>
-          Ok(Json.obj("redirect" -> to.asJson)).map(_.addCookie(c))
-        }
+    ownSite(req)(sessions.revoke(req).flatMap { c =>
+      OidcLoginFlow.logoutRedirect(oidc, cfg.publicUrl + "/", "/login?loggedOut=1").flatMap { to =>
+        Ok(Json.obj("redirect" -> to.asJson)).map(_.addCookie(c))
+      }
     })
 
   // 開発用: 名前だけでログインする（DEV_LOGIN=true で OIDC を設定していないときだけ）
@@ -222,9 +221,9 @@ final class AuthRoutes(oidc: Option[OidcClient],
   private def me(u: User): IO[Response[IO]] = users.find(u.id).flatMap(x => Ok(x.getOrElse(u).me))
 
   /** ログインした人のカレンダーを用意してから、セッションを発行する. */
-  private def loggedIn(u: User, idToken: Option[String]): IO[ResponseCookie] =
-    calendars.ensurePrimary(u) *> sessions.issue(u, idToken) <*
-      sbirds.observe.Metrics.count("skuaka.logins", "via" -> idToken.fold("dev")(_ => "oidc"))
+  private def loggedIn(u: User, claims: Option[String]): IO[ResponseCookie] =
+    calendars.ensurePrimary(u) *> sessions.issue(u, claims) <*
+      sbirds.observe.Metrics.count("skuaka.logins", "via" -> claims.fold("dev")(_ => "oidc"))
 
   private def page(title: String, msg: String, status: Status): IO[Response[IO]] = {
     val esc = Html.escape
