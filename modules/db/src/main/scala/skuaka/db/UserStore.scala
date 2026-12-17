@@ -92,6 +92,17 @@ final class UserStore(xa: Transactor[IO]) extends SessionTxStore(xa) {
   def findC(id: UUID)
     : ConnectionIO[Option[User]] = (fr"select" ++ cols ++ fr"from app_user where id = $id").query[User].option
 
+  /**
+   * IdP の sub の、使える利用者（無効・IdP で停止中・エージェント専用アカウントは除く. loginWithin があれば、その間にログインした人だけ）.
+   * MCP の OAuth のトークンの持ち主を引く.
+   */
+  def usableBySub(sub: String, now: Instant, loginWithin: Option[java.time.Duration]): IO[Option[User]] =
+    if sbirds.shared.AgentAccounts.isAgent(sub) then IO.pure(None)
+    else
+      tx((fr"select" ++ cols ++ fr"from app_user where sub = $sub" ++
+        loginWithin.fold(Fragment.empty)(d => fr"and last_login_at > ${now.minus(d)}")).query[User].option)
+        .map(_.filter(_.active))
+
   /** ids の利用者（無効にした人も含む. 見つからない ID は除く）. */
   def findMany(ids: List[UUID]): IO[List[User]] =
     if ids.isEmpty then IO.pure(Nil)

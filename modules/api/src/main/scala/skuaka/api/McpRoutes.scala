@@ -25,7 +25,12 @@ import scala.util.Try
  * 認証は API トークン（Bearer）だけ. 各ツールは REST API をそのトークンで内部から呼ぶので、権限は REST API と同じになる.
  * 日時はトークンの持ち主のタイムゾーンで読み書きする（オフセット付きの ISO 8601 も受け付ける）.
  */
-final class McpRoutes(api: HttpRoutes[IO], sessions: SessionAuth, publicUrl: String, version: String)
+/** oauth: Claude Code などに OAuth（sruru）で使わせるとき、リソースのメタデータと 401 の場所の知らせを出す. */
+final class McpRoutes(api: HttpRoutes[IO],
+                      sessions: SessionAuth,
+                      publicUrl: String,
+                      version: String,
+                      oauth: Option[McpServer.OAuthResource] = None)
   extends Http4sDsl[IO] {
 
   // POST /mcp（JSON-RPC）と GET・DELETE /mcp（405）は sbirds.mcp.McpServer
@@ -677,7 +682,7 @@ final class McpRoutes(api: HttpRoutes[IO], sessions: SessionAuth, publicUrl: Str
   // ------------------------------------------------------------------ MCP の枠（sbirds.mcp.McpServer）に差し込む、skuaka の部分
 
   private lazy val host = new McpServer.Host[Principal, Ctx] {
-    val settings = McpServer.Settings("skuaka", toolFailed = ErrorCode.Unexpected, version = version)
+    val settings = McpServer.Settings("skuaka", toolFailed = ErrorCode.Unexpected, version = version, oauth = oauth)
     val tools = McpRoutes.this.tools
     def session(req: Request[IO], auth: Authorization) =
       sessions.fromRequest(Request[IO](Method.POST, Uri.unsafeFromString("/mcp")).putHeaders(auth))
@@ -691,4 +696,14 @@ final class McpRoutes(api: HttpRoutes[IO], sessions: SessionAuth, publicUrl: Str
         "会議の時間を決めるときは find_free_time が使えます。会議室・備品は list_resources で空きを調べ、create_event の resources で予約します。専用のツールがない操作は list_api_endpoints で REST API を調べ、call_api で行えます。" +
         (if p.canWrite then "" else "このトークンは参照のみなので、変更するツールは使えません。"))
   }
+}
+
+object McpRoutes {
+
+  /** MCP のリソースの URL（sruru のアプリの「MCP のリソースの URL」と同じ値. sruru の JWT の aud と比べる）. */
+  def resource(publicUrl: String): String = publicUrl.stripSuffix("/") + "/mcp"
+
+  /** OAuth で使わせるときのリソースのメタデータ（sruru につないでいるときだけ）. */
+  def oauth(oidc: Option[sbirds.auth.OidcClient], publicUrl: String): Option[McpServer.OAuthResource] =
+    oidc.map(o => McpServer.OAuthResource(resource(publicUrl), o.config.issuer, List("skuaka:read", "skuaka:write")))
 }

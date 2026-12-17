@@ -10,7 +10,7 @@ import org.http4s.ember.client.EmberClientBuilder
 import org.http4s.ember.server.EmberServerBuilder
 import sbirds.http.ServerTls.buildWithTls
 import skuaka.api.*
-import sbirds.auth.{IdpDirectory, OidcClient, OidcConfig}
+import sbirds.auth.{IdpDirectory, McpAccessTokens, OidcClient, OidcConfig}
 import skuaka.db.*
 import sbirds.observe.{HttpClientTelemetry, HttpTelemetry, Metrics, RumRoutes, Telemetry}
 import sbirds.push.{PushService, PushStore}
@@ -68,7 +68,8 @@ object Main extends IOApp.Simple {
         users = new UserStore(xa)
         calendars = new CalendarStore(xa, users, secrets)
         events = new EventStore(xa)
-        sess = new SessionAuth(users, cfg.api)
+        // MCP の OAuth（sruru が resource を指定されて出した JWT）. リソースのメタデータは ApiRoutes で McpRoutes に渡す
+        sess = new SessionAuth(users, cfg.api, oidc.map(new McpAccessTokens(_, McpRoutes.resource(cfg.api.publicUrl))))
         // 兄弟のサービスとの連携（ユーザーごとのトークンは APP_SECRET の鍵で暗号化して保存する. 連携するときは APP_SECRET が必須）
         tokens = new IntegrationTokenStore(xa)
         link = (c: LinkConfig) => new LinkClient(c, http, tokens, box)

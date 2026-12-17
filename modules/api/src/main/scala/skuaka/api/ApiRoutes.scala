@@ -42,7 +42,8 @@ object ApiRoutes {
       req => Some(if calendarRoutes.isImport(req) then IcsImport.MaxBytes.toLong else MaxBody),
       (req, _) =>
         if calendarRoutes.isImport(req) then CalendarRoutes.importTooLarge else AppError(ErrorCode.RequestTooLarge)
-    )(calendarRoutes.importRoutes <+> rest <+> new McpRoutes(rest, sess, cfg.publicUrl, cfg.version).routes)
+    )(calendarRoutes.importRoutes <+> rest <+>
+      new McpRoutes(rest, sess, cfg.publicUrl, cfg.version, McpRoutes.oauth(oidc, cfg.publicUrl)).routes)
     SecurityHeaders(headers(cfg))(RateLimit(all, cfg.rateLimit))
   }
 
