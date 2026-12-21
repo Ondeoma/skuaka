@@ -22,6 +22,6 @@ export STUI_URL=${STUI_URL:-http://localhost:5178} STUI_CLIENT_ID=${STUI_CLIENT_
 # カレンダーの通知先（Webhook）: 開発中は http と手元（localhost）の URL にも送れるようにする
 export WEBHOOK_ALLOW_HTTP=true WEBHOOK_ALLOW_INTERNAL=localhost,127.0.0.1,::1
 # skuaka が認可を出す側（skakapo が利用者の権限で REST API・MCP を使う）。skakapo の開発環境（:5199）に登録する値
-export OAUTH_CLIENTS='[{"id":"skakapo","secret":"skakapo-dev-secret-0123456789","redirectUri":"http://localhost:5199/api/connections/callback","name":"skakapo","scopes":["read","write"]}]'
+export OAUTH_CLIENTS='[{"id":"stui","secret":"stui-dev-fd67466e08468319e16ea717","redirectUri":"http://localhost:5178/api/integrations/skuaka/callback","name":"stui","scopes":["read","write"]},{"id":"skakapo","secret":"skakapo-dev-secret-0123456789","redirectUri":"http://localhost:5199/api/connections/callback","name":"skakapo","scopes":["read","write"]}]'
 # 外部のカレンダーの購読: 開発中は手元（localhost）の iCalendar の URL も購読できるようにする（本番では外部に公開されたアドレスだけ）
 export ICS_ALLOW_INTERNAL=${ICS_ALLOW_INTERNAL:-localhost,127.0.0.1,::1}
