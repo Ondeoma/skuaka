@@ -14,7 +14,7 @@ import sbirds.auth.{IdpDirectory, McpAccessTokens, OidcClient, OidcConfig}
 import skuaka.db.*
 import sbirds.observe.{HttpClientTelemetry, HttpTelemetry, Metrics, RumRoutes, Telemetry}
 import sbirds.push.{PushService, PushStore}
-import sbirds.http.{Errors, Health, SecurityHeaders, Spa, UserEventRoutes, UserReconciler}
+import sbirds.http.{AvatarSync, Errors, Health, SecurityHeaders, Spa, UserEventRoutes, UserReconciler}
 import sbirds.net.NetGuard
 import sbirds.links.{IntegrationTokenStore, LinkClient, LinkConfig, StuiClient}
 import skuaka.core.ErrorCode
@@ -121,6 +121,9 @@ object Main extends IOApp.Simple {
           sbirds.links.LinkAccountCheck.run(skaka.map(_.link).toList ++ stui.map(_.link), tokens.subOf(_), Some(lock))
             .background
         directory = new IdpDirectory(http, cfg.oidc)
+        // アイコンの sruru との連携の設定を定期的に読む（OIDC なしなら常に無効）
+        avatarSync = new AvatarSync(directory)
+        _ <- avatarSync.poll()().background
         // IdP（sruru）で使えなくなった人を止める（知らせの受け口と、取りこぼしの保険の 1 日 1 回の照らし合わせ. OIDC のときだけ）
         idpEvents = new IdpUserEvents(users)
         _ <- UserReconciler.optional(oidc, http, lock, idpEvents)(users.oidcSubs).background
@@ -142,7 +145,8 @@ object Main extends IOApp.Simple {
           stui,
           Some(hooks),
           new ResourceStore(xa),
-          directory
+          directory,
+          avatarSync
         ) <+>
           SecurityHeaders(ApiRoutes.headers(cfg.api))(
             Health.routes(Database.ping(xa)) <+> RumRoutes.routes <+> web.getOrElse(HttpRoutes.empty[IO])

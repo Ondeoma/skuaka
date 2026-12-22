@@ -47,7 +47,8 @@ final case class MeDto(
   chatReminders: Boolean = true,
   chatInvites: Boolean = true,
   /** 管理者（会議室・備品を登録・変更できる. IdP のグループが ADMIN_GROUPS に入っている人） */
-  admin: Boolean = false)
+  admin: Boolean = false,
+  avatarSynced: Boolean = false)
   derives Encoder.AsObject, Decoder {
   def brief: UserBrief = UserBrief(id, name, email, avatarUrl)
 }

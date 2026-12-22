@@ -37,7 +37,8 @@ final case class User(id: UUID,
     avatarUploaded,
     chatReminders = chatReminders,
     chatInvites = chatInvites,
-    admin = admin
+    admin = admin,
+    avatarSynced = IdpAvatar.synced
   )
   def brief: UserBrief = me.brief
 }
@@ -45,10 +46,17 @@ final case class User(id: UUID,
 /** app_user の列（別名 a）. */
 object UserCols {
 
-  /** 表示するアイコンの URL. 保存したアイコンがあれば /api/users/{id}/avatar?v={版}（版を変えるとブラウザのキャッシュが切り替わる）. */
-  def avatar(a: String): Fragment = Fragment.const(
-    s"(case when $a.avatar_version is not null then '/api/users/' || $a.id || '/avatar?v=' || $a.avatar_version else $a.avatar_url end)"
+  /**
+   * 表示するアイコンの URL. 保存したアイコンがあれば /api/users/{id}/avatar?v={版}（版を変えるとブラウザのキャッシュが切り替わる）.
+   * アイコンを sruru と連携しているあいだは、保存したアイコンを使わず IdP のアイコンを出す（呼ぶたびに今の連携の有無で組む）.
+   */
+  def avatar(a: String): Fragment = fr"(case when" ++ IdpAvatar.useLocal ++ Fragment.const(
+    s" and $a.avatar_version is not null then '/api/users/' || $a.id || '/avatar?v=' || $a.avatar_version else $a.avatar_url end)"
   )
+
+  /** 自分のアイコンを保存して、それを表示しているか（連携中は false）. */
+  def uploaded(a: String): Fragment =
+    fr0"(" ++ IdpAvatar.useLocal ++ Fragment.const(s" and $a.avatar_version is not null)")
 
   /** 使える人の条件（管理者が無効にしていない・IdP で止めていない）. */
   def active(a: String): Fragment = Fragment.const(s"(not $a.disabled and $a.idp_revoked_at is null)")
@@ -57,8 +65,10 @@ object UserCols {
 /** ユーザー・セッション・ログイン途中の状態. */
 final class UserStore(xa: Transactor[IO]) extends SessionTxStore(xa) {
 
-  private val cols = fr"app_user.id, sub, name, email," ++ UserCols.avatar("app_user") ++
-    fr", timezone, disabled, avatar_version is not null, chat_reminders, chat_invites, is_admin, idp_revoked_at is not null"
+  // アイコンの連携の有無で変わるので、使うたびに組む
+  private def cols = fr"app_user.id, sub, name, email," ++ UserCols.avatar("app_user") ++
+    fr", timezone, disabled," ++ UserCols.uploaded("app_user") ++
+    fr", chat_reminders, chat_invites, is_admin, idp_revoked_at is not null"
 
   /**
    * ログインのたびに作成・更新する（名前・メール・アイコン・管理者かは IdP の値に合わせる）.
@@ -165,6 +175,12 @@ final class UserStore(xa: Transactor[IO]) extends SessionTxStore(xa) {
   /** 保存したアイコンを消す（IdP の画像に戻る）. */
   def deleteAvatar(id: UUID): IO[Unit] = tx(sql"delete from user_avatar where user_id = $id".update.run *>
     sql"update app_user set avatar_version = null where id = $id".update.run.void)
+
+  /**
+   * アイコンを sruru に送ったあと、IdP のアイコンの URL に版を付け直す（sruru のアイコンは決まった URL でブラウザに控えられるので、
+   * ほかの人の画面でもすぐ新しい画像になるように）. IdP のアイコンがまだ無いときはそのまま（次のログインで入る）.
+   */
+  def bustIdpAvatar(id: UUID, at: Instant): IO[Unit] = tx(IdpAvatar.bustUrl(id, at)).void
 
   def avatar(id: UUID): IO[Option[(String, Array[Byte])]] =
     tx(sql"select content_type, data from user_avatar where user_id = $id".query[(String, Array[Byte])].option)

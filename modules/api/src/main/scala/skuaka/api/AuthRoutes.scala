@@ -23,7 +23,8 @@ final class AuthRoutes(oidc: Option[OidcClient],
                        val sessions: SessionAuth,
                        cfg: ApiConfig,
                        idp: IdpDirectory,
-                       skakaUrl: Option[String] = None)
+                       skakaUrl: Option[String] = None,
+                       avatarSync: sbirds.http.AvatarSync = sbirds.http.AvatarSync.none)
   extends RouteSupport {
 
   val routes: HttpRoutes[IO] = HttpRoutes.of[IO] {
@@ -151,15 +152,29 @@ final class AuthRoutes(oidc: Option[OidcClient],
     )
 
   // アイコン: 画像そのもの（PNG・JPEG・GIF・WebP、1MB まで）を本文にして送る. 消すと IdP の画像に戻る
+  /**
+   * アイコンを sruru と連携しているあいだは、自分では保存せず sruru に送る（sruru のアイコンになり、ほかのサービスにも出る）.
+   * sub は全員にある（開発用のログインは OIDC なしのときだけで、そのときは連携しない）.
+   */
   private def putMeAvatar(req: Request[IO]): IO[Response[IO]] =
     authed(req) { u =>
       withImage(req, AvatarImage.MaxBytes, ErrorCode.AvatarTooLarge, ErrorCode.AvatarTypeUnsupported)((ct, data) =>
-        users.saveAvatar(u.id, ct, data) *> me(u)
+        if avatarSync.enabled then toIdp(u, avatarSync.upload(u.sub, data, ct))
+        else users.saveAvatar(u.id, ct, data) *> me(u)
       )
     }
 
   private def deleteMeAvatar(req: Request[IO]): IO[Response[IO]] =
-    authed(req)(u => users.deleteAvatar(u.id) *> me(u))
+    authed(req)(u =>
+      if avatarSync.enabled then toIdp(u, avatarSync.remove(u.sub)) else users.deleteAvatar(u.id) *> me(u)
+    )
+
+  /** sruru のアイコンを変えたら、表示の URL（IdP のアイコン）に版を付け直して返す. 保存したアイコンには触らない. */
+  private def toIdp(u: User, change: IO[Either[String, Unit]]): IO[Response[IO]] =
+    change.flatMap {
+      case Left(e) => sbirds.http.Errors.respond(sbirds.shared.LibErrorCode.AvatarSyncUploadFailed, e)
+      case Right(_) => users.bustIdpAvatar(u.id, Instant.now()) *> me(u)
+    }
 
   // URL の v（版）が変われば別の画像なので、長くキャッシュしてよい
   private def getUserAvatar(req: Request[IO], id: UUID): IO[Response[IO]] =
