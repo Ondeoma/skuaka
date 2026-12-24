@@ -22,10 +22,11 @@ import scala.util.Try
 
 /**
  * MCP（Model Context Protocol）のサーバー. POST /mcp に JSON-RPC を送る（Streamable HTTP. 応答は JSON で、SSE は使わない）.
- * 認証は API トークン（Bearer）だけ. 各ツールは REST API をそのトークンで内部から呼ぶので、権限は REST API と同じになる.
+ * 認証は API トークン（Bearer）か、sruru が MCP 用に出したアクセストークン（OAuth）. 各ツールは REST API をそのトークンで内部から呼ぶので、権限は REST API と同じになる.
  * 日時はトークンの持ち主のタイムゾーンで読み書きする（オフセット付きの ISO 8601 も受け付ける）.
+ *
+ * @param oauth Claude Code などに OAuth（sruru）で使わせるとき、リソースのメタデータと 401 の場所の知らせを出す.
  */
-/** oauth: Claude Code などに OAuth（sruru）で使わせるとき、リソースのメタデータと 401 の場所の知らせを出す. */
 final class McpRoutes(api: HttpRoutes[IO],
                       sessions: SessionAuth,
                       publicUrl: String,

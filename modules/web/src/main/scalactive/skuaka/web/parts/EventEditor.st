@@ -283,7 +283,7 @@ def close(): Unit = Store.editor := None
               </div>
               <div class="row">
                 <span class="small">そのうち</span>
-                <select :value="s.cSetPos.v.toString" @change="s.cSetPos := Dom.value(event).toInt">
+                <select :value="s.cSetPos.v.toString" @change="s.cSetPos := event.value.toInt">
                   <option v-for="p in setPosChoices" :value="p._1.toString">{{ p._2 }}</option>
                 </select>
               </div>
@@ -310,7 +310,7 @@ def close(): Unit = Store.editor := None
           <label class="field"><span>説明</span><textarea v-model="s.description" rows="5" placeholder="説明を追加"></textarea></label>
           <div class="field"><span>通知</span>
             <div v-for="r in reminderRows(s)" :key="r._2" class="rem">
-              <select @change="setReminder(s, r._2, Dom.value(event))">
+              <select @change="setReminder(s, r._2, event.value)">
                 <option v-for="c in choicesFor(r._1)" :value="c._1" :selected="c._1 == r._1.toString">{{ c._2 }}</option></select>
               <button type="button" class="ghost small" title="この通知を削除" @click="removeReminder(s, r._2)">×</button>
             </div>

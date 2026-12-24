@@ -341,14 +341,8 @@ object TokenScope {
   def label(s: String): String = if (s == Write) "読み書き" else "参照のみ"
 }
 
-final case class ApiTokenDto(id: UUID,
-                             name: String,
-                             prefix: String,
-                             scope: String,
-                             createdAt: String,
-                             expiresAt: Option[String],
-                             lastUsedAt: Option[String],
-                             oauthClient: Option[String] = None) derives Encoder.AsObject, Decoder
+/** 個人の API トークン（sbirds-lib）. */
+type ApiTokenDto = sbirds.shared.ApiTokenDto
 
 /** 管理者が見る利用者（無効にした人も含む）. lastLoginAt は最後にログインした時刻（UTC の ISO 8601）. idpRevoked は IdP（sruru）で止めている. */
 final case class AdminUserDto(id: UUID,

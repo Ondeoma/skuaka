@@ -87,7 +87,7 @@ def loadingClass = Store.loading.mapC(l => if (l) "progress on" else "progress")
     <div v-if="browsing" class="segs hide-sp">
       <button v-for="v in Store.views" :class="viewClass(v._1)" @click="setView(v._1)">{{ v._2 }}</button>
     </div>
-    <select v-if="browsing" class="only-sp viewsel" :value="Store.view" @change="setView(Dom.value(event))">
+    <select v-if="browsing" class="only-sp viewsel" :value="Store.view" @change="setView(event.value)">
       <option v-for="v in Store.views" :value="v._1">{{ v._2 }}</option>
     </select>
     <AppSwitcher />

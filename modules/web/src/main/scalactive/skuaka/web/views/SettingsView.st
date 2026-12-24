@@ -151,8 +151,8 @@ def isAdmin = Store.isAdmin
         カレンダーの設定の「通知先」で、{{ AppNames.of("stui") }} のチャンネルに予定を流すこともできます。</p>
       <template v-if="stuiConnected">
         <p class="small">✓ 連携しています（<a :href="stuiUrl.v" target="_blank" rel="noopener">{{ stuiUrl }}</a>）</p>
-        <label class="row"><input type="checkbox" :checked="chatReminders.v" @change="setChat(Some(Dom.checked(event)), None)"> リマインダーを DM で受け取る</label>
-        <label class="row"><input type="checkbox" :checked="chatInvites.v" @change="setChat(None, Some(Dom.checked(event)))"> 招待を DM で受け取る</label>
+        <label class="row"><input type="checkbox" :checked="chatReminders.v" @change="setChat(Some(event.checked), None)"> リマインダーを DM で受け取る</label>
+        <label class="row"><input type="checkbox" :checked="chatInvites.v" @change="setChat(None, Some(event.checked))"> 招待を DM で受け取る</label>
         <p><button class="danger" @click="disconnectStui()">連携をやめる</button></p>
       </template>
       <a v-else class="btn primary" :href="stuiConnectUrl">{{ AppNames.of("stui") }}（チャット）と連携する</a>

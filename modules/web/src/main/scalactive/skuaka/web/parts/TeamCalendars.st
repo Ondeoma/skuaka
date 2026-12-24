@@ -40,7 +40,7 @@ def close(): Unit = Store.teamPicker := false
   <Modal :onClose="_ => close()" :wide="true">
     <div class="row hd"><h2 class="grow">チームのカレンダーを追加</h2><button class="ghost" @click="close()">×</button></div>
     <p class="muted small">チームの人が公開しているカレンダーです。追加すると、サイドバーの「他のカレンダー」に入り、予定を重ねて表示できます。</p>
-    <input type="search" class="q" placeholder="名前・メールアドレス・カレンダーの名前で絞る" :value="s.q.v" @input="typed(s, Dom.value(event))" v-focus>
+    <input type="search" class="q" placeholder="名前・メールアドレス・カレンダーの名前で絞る" :value="s.q.v" @input="typed(s, event.value)" v-focus>
     <div class="list">
       <div v-for="c in s.found" :key="c.id" class="item">
         <Avatar :user="Some(c.owner.person)" :size="32" />

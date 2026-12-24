@@ -177,7 +177,7 @@ val events: List[String] = HookEvent.all
       </template>
       <label class="field"><span>名前（任意）</span><input type="text" v-model="s.name" maxlength="100"></label>
       <div class="field"><span>送るできごと</span>
-        <label v-for="e in events" class="row"><input type="checkbox" :checked="hasEvent(s, e).v" @change="toggle(s, e, Dom.checked(event))"> {{ HookEvent.label(e) }}</label>
+        <label v-for="e in events" class="row"><input type="checkbox" :checked="hasEvent(s, e).v" @change="toggle(s, e, event.checked)"> {{ HookEvent.label(e) }}</label>
       </div>
       <label class="row"><input type="checkbox" v-model="s.enabled"> 送る（外すと止める）</label>
       <div class="row">

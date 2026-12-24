@@ -12,16 +12,14 @@ val MaxChips = 3
 
 final case class Cell(day: String, items: List[OccurrenceDto], more: Int)
 
-/** ドラッグ中の予定と、つかんだ日. */
-private var dragging: Option[(OccurrenceDto, String)] = None
-
 /** 空いたところのドラッグで選んでいる日（押した日と今の日）. */
 final case class DaySel(day0: String, day: String) {
   def range: (String, String) = if (day < day0) (day, day0) else (day0, day)
   def has(d: String): Boolean = { val (a, b) = range; d >= a && d <= b }
 }
 
-case class State(over: RV[String] = RV(""), sel: RV[Option[DaySel]] = RV(None))
+// ドラッグするのは（予定, つかんだ日）、落とし先は日
+case class State(dnd: DragDrop[(OccurrenceDto, String), String] = useDragDrop(), sel: RV[Option[DaySel]] = RV(None))
 
 def initState() = State()
 
@@ -47,7 +45,7 @@ def chipStyle(o: OccurrenceDto): String =
 def chipClass(o: OccurrenceDto): String = Store.chipClass(o, if (isBlock(o)) "ev mchip block" else "ev mchip line")
 
 def cellClass(s: State, d: String) = computed {
-  List(Some("cell"), Option.when(Cal.month(d) != Cal.month(Store.date.v))("out"), Option.when(s.over.v == d)("over"),
+  List(Some("cell"), Option.when(Cal.month(d) != Cal.month(Store.date.v))("out"), Option.when(s.dnd.isOver(d))("over"),
     Option.when(s.sel.v.exists(_.has(d)))("sel")).flatten.mkString(" ")
 }
 
@@ -56,41 +54,22 @@ def numClass(d: String): String =
 
 def label(d: String): String = if (Cal.day(d) == 1) s"${Cal.month(d)}月${Cal.day(d)}日" else Cal.day(d).toString
 
-def start(o: OccurrenceDto, d: String, e: dom.Event): Unit = {
-  val de = e.asInstanceOf[dom.DragEvent]
-  if (!o.canEdit) de.preventDefault()
-  else {
-    dragging = Some((o, d))
-    de.dataTransfer.setData("text/plain", o.title)
-    de.dataTransfer.effectAllowed = dom.DataTransferEffectAllowedKind.move
-  }
-}
-
-def over(s: State, d: String, e: dom.Event): Unit = if (dragging.isDefined) {
-  e.preventDefault()
-  if (s.over.v != d) s.over := d
-}
+def start(s: State, o: OccurrenceDto, d: String, e: dom.Event): Unit =
+  if (o.canEdit) s.dnd.start((o, d), e, o.title) else e.preventDefault()
 
 /** 落とした日へ、つかんだ日からの日数だけずらす（時刻はそのまま）. */
-def drop(s: State, d: String, e: dom.Event): Unit = {
-  e.preventDefault()
-  s.over := ""
-  dragging.foreach { (o, from) =>
-    val n = Cal.diffDays(from, d)
-    if (n != 0) {
-      val (a, b) =
-        if (o.allDay) (Cal.addDays(o.start, n), Cal.addDays(o.end, n))
-        else (Cal.instant(Cal.addDays(Cal.dateOf(o.start), n), Cal.minutesOf(o.start)),
-              Cal.instant(Cal.addDays(Cal.dateOf(o.end), n), Cal.minutesOf(o.end)))
-      // 保存を待たずに動かして見せる
-      Store.occurrences := Store.occurrences.v.map(x => if (x.eventId == o.eventId && x.occurrence == o.occurrence) x.copy(start = a, end = b) else x)
-      Store.move(o, a, b)(Store.load())
-    }
+def drop(s: State, e: dom.Event): Unit = s.dnd.drop(e) { case ((o, from), d) =>
+  val n = Cal.diffDays(from, d)
+  if (n != 0) {
+    val (a, b) =
+      if (o.allDay) (Cal.addDays(o.start, n), Cal.addDays(o.end, n))
+      else (Cal.instant(Cal.addDays(Cal.dateOf(o.start), n), Cal.minutesOf(o.start)),
+            Cal.instant(Cal.addDays(Cal.dateOf(o.end), n), Cal.minutesOf(o.end)))
+    // 保存を待たずに動かして見せる
+    Store.occurrences := Store.occurrences.v.map(x => if (x.eventId == o.eventId && x.occurrence == o.occurrence) x.copy(start = a, end = b) else x)
+    Store.move(o, a, b)(Store.load())
   }
-  dragging = None
 }
-
-def end(s: State): Unit = { dragging = None; s.over := "" }
 
 private var upL: js.Function1[dom.PointerEvent, Unit] = null
 
@@ -122,13 +101,13 @@ def chipText(o: OccurrenceDto): String = if (isBlock(o)) o.title else s"${Cal.ti
     <div class="weeks">
       <div v-for="wk in weeks" class="week">
         <div v-for="c in wk" :key="c.day" :class="cellClass(s, c.day)" @pointerdown.self="downCell(s, c.day, event)"
-          @pointerenter="enterCell(s, c.day)" @dragover="over(s, c.day, event)" @drop="drop(s, c.day, event)">
+          @pointerenter="enterCell(s, c.day)" @dragover="s.dnd.over(c.day, event)" @drop="drop(s, event)">
           <div class="top" @pointerdown.self="downCell(s, c.day, event)">
             <button :class="numClass(c.day)" @click="Store.openDay(c.day)">{{ label(c.day) }}</button>
             <span class="hname">{{ Holidays.name(c.day).getOrElse("") }}</span>
           </div>
           <div v-for="o in c.items" :class="chipClass(o)" :style="chipStyle(o)" :draggable="o.canEdit.toString"
-            @dragstart="start(o, c.day, event)" @dragend="end(s)" @click="open(o, event)" :title="o.title">{{ chipText(o) }}</div>
+            @dragstart="start(s, o, c.day, event)" @dragend="s.dnd.end()" @click="open(o, event)" :title="o.title">{{ chipText(o) }}</div>
           <button v-if="c.more > 0" class="more" @click="Store.openDay(c.day)">他 {{ c.more }} 件</button>
         </div>
       </div>

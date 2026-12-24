@@ -38,7 +38,7 @@ def set(s: State, u: AdminUserDto, disabled: Boolean): Unit = {
   <section class="panel">
     <h2>利用者の管理</h2>
     <p class="small">IdP で外した人は、ここで無効にするとすぐに使えなくなります（しない場合も、API トークン・連携は最後のログインから一定の日数で使えなくなります）。</p>
-    <input type="search" placeholder="名前・メールアドレスで絞る" :value="s.q.v" @input="typed(s, Dom.value(event))">
+    <input type="search" placeholder="名前・メールアドレスで絞る" :value="s.q.v" @input="typed(s, event.value)">
     <div v-for="u in s.found" :key="u.id" class="row user">
       <div class="grow">
         <div>{{ u.name }}<span v-if="u.admin" class="muted small">（管理者）</span><span v-if="u.disabled" class="error small">（無効）</span><span v-if="u.idpRevoked" class="error small" title="IdP（sruru）で使えなくなったため止めています。IdP で戻すと自動で戻ります">（IdP で停止中）</span></div>

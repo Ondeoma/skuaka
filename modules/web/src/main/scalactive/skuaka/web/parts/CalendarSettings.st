@@ -147,7 +147,7 @@ val linkAccesses: List[(String, String)] = List(CalRole.Busy, CalRole.View).map(
         <div class="grow"><div>{{ m.user.name }}</div><div class="muted small">{{ m.user.email.getOrElse("") }}</div></div>
         <span v-if='m.role == "owner"' class="muted small">所有者</span>
         <template v-else>
-          <select @change="changeRole(s, props, m, Dom.value(event))"><option v-for="r in roles" :value="r._1" :selected="r._1 == m.role">{{ r._2 }}</option></select>
+          <select @change="changeRole(s, props, m, event.value)"><option v-for="r in roles" :value="r._1" :selected="r._1 == m.role">{{ r._2 }}</option></select>
           <button class="ghost small" title="共有をやめる" @click="unshare(s, props, m)">×</button>
         </template>
       </div>
@@ -157,7 +157,7 @@ val linkAccesses: List[(String, String)] = List(CalRole.Busy, CalRole.View).map(
         リンクを知っている人はだれでも見られるので、渡す相手に注意してください。ゲストの一覧は公開されません。</p>
       <template v-if="hasLink(props)">
         <label class="field"><span>公開の範囲</span>
-          <select :value="linkAccess(props)" @change="setLink(props, Dom.value(event))"><option v-for="a in linkAccesses" :value="a._1">{{ a._2 }}</option></select>
+          <select :value="linkAccess(props)" @change="setLink(props, event.value)"><option v-for="a in linkAccesses" :value="a._1">{{ a._2 }}</option></select>
         </label>
         <div class="field"><span>閲覧のページ</span>
           <div class="row"><input type="text" class="grow" readonly :value="pageUrl(props)">

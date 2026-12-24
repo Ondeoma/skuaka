@@ -151,13 +151,13 @@ final class AuthRoutes(oidc: Option[OidcClient],
       }
     )
 
-  // アイコン: 画像そのもの（PNG・JPEG・GIF・WebP、1MB まで）を本文にして送る. 消すと IdP の画像に戻る
   /**
+   * アイコン: 画像そのもの（PNG・JPEG・GIF・WebP、1MB まで）を本文にして送る. 消すと IdP の画像に戻る.
    * アイコンを sruru と連携しているあいだは、自分では保存せず sruru に送る（sruru のアイコンになり、ほかのサービスにも出る）.
    * sub は全員にある（開発用のログインは OIDC なしのときだけで、そのときは連携しない）.
    */
   private def putMeAvatar(req: Request[IO]): IO[Response[IO]] =
-    authed(req) { u =>
+    interactive(req) { u =>
       withImage(req, AvatarImage.MaxBytes, ErrorCode.AvatarTooLarge, ErrorCode.AvatarTypeUnsupported)((ct, data) =>
         if avatarSync.enabled then toIdp(u, avatarSync.upload(u.sub, data, ct))
         else users.saveAvatar(u.id, ct, data) *> me(u)
@@ -165,7 +165,7 @@ final class AuthRoutes(oidc: Option[OidcClient],
     }
 
   private def deleteMeAvatar(req: Request[IO]): IO[Response[IO]] =
-    authed(req)(u =>
+    interactive(req)(u =>
       if avatarSync.enabled then toIdp(u, avatarSync.remove(u.sub)) else users.deleteAvatar(u.id) *> me(u)
     )
 
