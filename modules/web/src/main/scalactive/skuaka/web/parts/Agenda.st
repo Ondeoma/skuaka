@@ -64,7 +64,7 @@ def itemClass(o: OccurrenceDto): String = Store.chipClass(o, "item")
 .items { display: flex; flex-direction: column; justify-content: center; }
 .item { display: flex; gap: .8rem; align-items: center; padding: .45rem .6rem; border-radius: 8px; cursor: pointer; }
 .item:hover { background: var(--hover); }
-.item.declined .ti { text-decoration: line-through; opacity: .6; }
+.item.declined .ti { text-decoration: line-through; opacity: .8; }
 .tm { width: 140px; flex: none; font-size: .84rem; color: var(--muted); }
 .ti { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (max-width: 720px) { .day { grid-template-columns: 76px 1fr; } .dl { display: none; } .tm { width: 92px; font-size: .76rem; } }

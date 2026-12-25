@@ -425,7 +425,7 @@ def saved(s: State): Unit = { s.editing := None; reload(s) }
 .head, .row { display: flex; width: max-content; }
 .head { position: sticky; top: 0; z-index: 3; background: var(--surface); border-bottom: 1px solid var(--line); }
 .row { border-bottom: 1px solid var(--line); }
-.row.off, .gname.off { opacity: .55; }
+.row.off, .gname.off { opacity: .8; }
 .sticky { position: sticky; left: 0; z-index: 2; background: var(--surface); border-right: 1px solid var(--line); }
 .name, .gname { display: flex; align-items: center; gap: .5rem; padding: .3rem .5rem; box-sizing: border-box; }
 .nm { min-width: 0; }

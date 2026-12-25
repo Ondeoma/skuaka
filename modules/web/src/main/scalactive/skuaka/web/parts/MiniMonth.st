@@ -50,7 +50,7 @@ def pick(d: String): Unit = Store.date := d
 .wh { font-size: .68rem; color: var(--muted); padding: .15rem 0; }
 .d { border: none; background: transparent; border-radius: 999px; font-size: .74rem; padding: 0; width: 28px; height: 28px; margin: 0 auto;
   justify-content: center; }
-.d.out { color: var(--muted); opacity: .7; }
+.d.out { color: var(--muted); opacity: .85; }
 .d.hol { color: var(--danger); }
 .d.inrange { background: var(--accent-weak); }
 .d.sel { background: color-mix(in srgb, var(--accent) 25%, transparent); font-weight: 700; }
