@@ -19,7 +19,7 @@ val otelInstV = "2.33.1-alpha"
 lazy val sbirdsLib = sys.env
   .get("SBIRDS_LIB")
   .map(p => file(p).getCanonicalFile.toURI)
-  .getOrElse(uri("https://github.com/Ondeoma/sbirds-lib.git#v0.5.60"))
+  .getOrElse(uri("https://github.com/Ondeoma/sbirds-lib.git#v0.5.64"))
 lazy val libSharedJVM = ProjectRef(sbirdsLib, "sharedJVM")
 lazy val libSharedJS = ProjectRef(sbirdsLib, "sharedJS")
 lazy val libObserve = ProjectRef(sbirdsLib, "observe")
@@ -33,6 +33,7 @@ lazy val libDb = ProjectRef(sbirdsLib, "db")
 lazy val libNet = ProjectRef(sbirdsLib, "net")
 lazy val libOauth = ProjectRef(sbirdsLib, "oauth")
 lazy val libLinks = ProjectRef(sbirdsLib, "links")
+lazy val libTestkit = ProjectRef(sbirdsLib, "testkit")
 
 // http4s のサーバー側（ルートの DSL と JSON）
 val http4sServer = Seq(
@@ -120,7 +121,8 @@ lazy val api = (project in file("modules/api"))
     libNet,
     devidp % "test->compile",
     libOauth,
-    libLinks
+    libLinks,
+    libTestkit % Test
   )
   .settings(commonTest)
   .settings(
