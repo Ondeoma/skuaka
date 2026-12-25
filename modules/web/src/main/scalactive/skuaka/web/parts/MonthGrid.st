@@ -131,7 +131,7 @@ def chipText(o: OccurrenceDto): String = if (isBlock(o)) o.title else s"${Cal.ti
 .num { border: none; background: transparent; font-size: .76rem; padding: 0 .4rem; height: 24px; min-width: 24px; border-radius: 999px; justify-content: center; }
 .num:hover { background: var(--hover); }
 .num.hol { color: var(--danger); }
-.num.today { background: var(--accent); color: #fff; font-weight: 700; }
+.num.today { background: var(--accent); color: var(--on-accent); font-weight: 700; }
 .hname { font-size: .64rem; color: var(--danger); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .mchip { padding: 1px 6px; white-space: nowrap; text-overflow: ellipsis; flex: none; }
 .mchip.line { color: var(--fg); background: transparent; display: block; }

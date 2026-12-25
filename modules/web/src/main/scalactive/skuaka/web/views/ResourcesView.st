@@ -434,7 +434,7 @@ def saved(s: State): Unit = { s.editing := None; reload(s) }
 .track { position: relative; display: flex; }
 .hh { box-sizing: border-box; border-left: 1px solid var(--line); font-size: .66rem; color: var(--muted); padding: .2rem .25rem; }
 .lane { min-height: 46px; cursor: copy; user-select: none; touch-action: pan-y; }
-.sel { display: none; position: absolute; top: 4px; bottom: 4px; background: var(--accent); color: #fff; border-radius: 6px; font-size: .74rem;
+.sel { display: none; position: absolute; top: 4px; bottom: 4px; background: var(--accent); color: var(--on-accent); border-radius: 6px; font-size: .74rem;
   padding: 0 .4rem; line-height: 38px; white-space: nowrap; overflow: hidden; opacity: .85; pointer-events: none; z-index: 2; }
 .n.link { cursor: pointer; }
 .n.link:hover { text-decoration: underline; }

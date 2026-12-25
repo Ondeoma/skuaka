@@ -57,10 +57,10 @@ def itemClass(o: OccurrenceDto): String = Store.chipClass(o, "item")
 .date { border: none; background: transparent; align-self: flex-start; gap: .5rem; padding: .2rem .4rem; }
 .dn { font-size: 1.4rem; width: 2.4rem; height: 2.4rem; display: flex; align-items: center; justify-content: center; border-radius: 999px; }
 .dl { font-size: .74rem; color: var(--muted); font-weight: 600; }
-.date.today .dn { background: var(--accent); color: #fff; }
+.date.today .dn { background: var(--accent); color: var(--on-accent); }
 .date.today .dl { color: var(--accent); }
 .date.hol .dn, .date.hol .dl { color: var(--danger); }
-.date.today.hol .dn { color: #fff; }
+.date.today.hol .dn { color: var(--on-accent); }
 .items { display: flex; flex-direction: column; justify-content: center; }
 .item { display: flex; gap: .8rem; align-items: center; padding: .45rem .6rem; border-radius: 8px; cursor: pointer; }
 .item:hover { background: var(--hover); }

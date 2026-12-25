@@ -54,5 +54,5 @@ def pick(d: String): Unit = Store.date := d
 .d.hol { color: var(--danger); }
 .d.inrange { background: var(--accent-weak); }
 .d.sel { background: color-mix(in srgb, var(--accent) 25%, transparent); font-weight: 700; }
-.d.today { background: var(--accent); color: #fff; font-weight: 700; }
+.d.today { background: var(--accent); color: var(--on-accent); font-weight: 700; }
 </style>

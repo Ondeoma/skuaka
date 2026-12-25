@@ -368,7 +368,7 @@ def close(): Unit = Store.editor := None
 .custom { border: 1px solid var(--line); border-radius: 10px; padding: .6rem .8rem; display: flex; flex-direction: column; gap: .5rem; background: var(--side); }
 .num { width: 5rem; }
 .dbtn { width: 2rem; height: 2rem; border-radius: 999px; padding: 0; justify-content: center; font-size: .8rem; }
-.dbtn.on { background: var(--accent); color: #fff; border-color: var(--accent); }
+.dbtn.on { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
 .dbtn.wide { width: auto; min-width: 2rem; padding: 0 .6rem; }
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 1.2rem; }
 @media (max-width: 720px) { .grid2 { grid-template-columns: 1fr; gap: 0; } }

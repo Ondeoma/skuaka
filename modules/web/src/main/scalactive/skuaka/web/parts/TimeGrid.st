@@ -363,7 +363,7 @@ def gmt: String = {
 .hn { font-size: .62rem; color: var(--danger); height: .9rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
 .dh.hol .dw, .dh.hol .dn { color: var(--danger); }
 .dh.today .dw { color: var(--accent); }
-.dh.today .dn { background: var(--accent); color: #fff; }
+.dh.today .dn { background: var(--accent); color: var(--on-accent); }
 .allday { position: relative; border-left: 1px solid var(--line); min-height: 28px; cursor: pointer; }
 .bar { position: absolute; height: 21px; padding: 2px .5rem; white-space: nowrap; text-overflow: ellipsis; }
 .asel { position: absolute; top: 2px; bottom: 3px; background: var(--accent); opacity: .35; border-radius: 5px; pointer-events: none; display: none; }
@@ -384,7 +384,7 @@ def gmt: String = {
 .seg.short .t { flex: none; max-width: 60%; }
 .seg.dragging { opacity: .85; box-shadow: var(--shadow); z-index: 5; cursor: grabbing; }
 .grip { position: absolute; left: 0; right: 0; bottom: 0; height: 7px; cursor: ns-resize; }
-.sel { position: absolute; left: 2px; right: 4px; background: var(--accent); color: #fff; border-radius: 5px; font-size: .74rem; padding: 2px 6px;
+.sel { position: absolute; left: 2px; right: 4px; background: var(--accent); color: var(--on-accent); border-radius: 5px; font-size: .74rem; padding: 2px 6px;
   z-index: 4; opacity: .85; pointer-events: none; box-shadow: var(--shadow); }
 .now { position: absolute; left: -1px; right: 0; height: 2px; background: #ea4335; z-index: 6; pointer-events: none; }
 .now::before { content: ""; position: absolute; left: -6px; top: -5px; width: 12px; height: 12px; border-radius: 50%; background: #ea4335; }
